@@ -20,6 +20,11 @@ Settings (environment):
   MQOIN_PAYER_PASSWORD_FILE     file holding the payer wallet password (mode 600)
   MQOIN_COOLDOWN                seconds between claims for one address (default 3600)
   MQOIN_IP_DAILY                claims per IP address per day (default 6)
+  MQOIN_GATE_PORT               open the listen-to-mine gateway on this port (needs MQOIN_NODE_PORT
+                                on an OM-REHEARSAL node). Phones point QoinWeaver at HOST:GATE_PORT.
+                                A share is passed to the node only while its payout address is
+                                listening in FrostHum, so coins are minted only by listening.
+  MQOIN_GATE_HOST               address the gateway listens on (default 0.0.0.0)
   MQOIN_MINER=1                 let this machine's own browser start real FrostWeaver rounds
                                 (only from 127.0.0.1; one round at a time; needs MQOIN_NODE_PORT)
 This is test software. Test coins have no value. Keep the node RPC on loopback.
@@ -38,6 +43,7 @@ BEAT_MAX_GAP = 15                    # a heartbeat counts at most this many seco
 COOLDOWN = int(os.environ.get('MQOIN_COOLDOWN', 3600))
 IP_DAILY = int(os.environ.get('MQOIN_IP_DAILY', 6))
 NODE = os.environ.get('MQOIN_NODE_PORT')
+GATE_PORT = int(os.environ['MQOIN_GATE_PORT']) if os.environ.get('MQOIN_GATE_PORT') and NODE else None
 PAYER = {k: os.environ.get('MQOIN_PAYER_' + k) for k in ('WALLET', 'ADDRESS', 'INPUT', 'PASSWORD_FILE')}
 MODE = 'chain' if NODE and all(PAYER.values()) else 'ledger'
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
@@ -178,6 +184,90 @@ def mine_round(address):
             miner['running'] = False
 
 
+# ---------- listen-to-mine gateway ----------
+# QoinWeaver speaks the node's QDEV protocol: "QDEV", a 4-byte big-endian
+# length, then one command; one request per connection. The node's own public
+# port stays closed. This gateway passes read commands through and passes a
+# share only while its owner is listening. The node's consensus then splits
+# each block: 80% across the shares of the last 12 blocks, 20% to the sealer,
+# so the more people listen and mine, the less each one earns per block.
+import socket, socketserver, struct
+LISTEN_FRESH = 30            # a listener counts as listening for 30 s after a heartbeat
+SHARES_PER_BLOCK = 4         # per address and parent, so no one fills the 32-share set alone
+GATE_READS = {'status', 'share-job', 'get', 'tape', 'balance', 'coins', 'reveal'}
+listening = {}               # address -> time of the last heartbeat while playing
+gate_counts = {}             # (address, parent) -> shares passed
+
+def qdev_read(sock):
+    head = b''
+    while len(head) < 8:
+        part = sock.recv(8 - len(head))
+        if not part: raise ConnectionError('closed')
+        head += part
+    n = struct.unpack('>I', head[4:])[0]
+    if head[:4] != b'QDEV' or not 0 < n <= 65536: raise ValueError('bad frame')
+    body = b''
+    while len(body) < n:
+        part = sock.recv(n - len(body))
+        if not part: raise ConnectionError('closed')
+        body += part
+    return body.decode()
+
+def qdev_send(sock, text):
+    data = text.encode()
+    sock.sendall(b'QDEV' + struct.pack('>I', len(data)) + data)
+
+def node_rpc(cmd):
+    with socket.create_connection(('127.0.0.1', int(NODE)), timeout=20) as s:
+        qdev_send(s, cmd)
+        return qdev_read(s)
+
+def gate(cmd, now=None):
+    now = now or time.time()
+    args = cmd.split()
+    if not args:
+        return 'ERR empty command'
+    if args[0] in GATE_READS:
+        return node_rpc(cmd)
+    if args[0] == 'share' and len(args) == 4:
+        parent, owner = args[1].lower(), args[2].lower()
+        if not (HEX64.match(parent) and HEX64.match(owner) and args[3].isdigit()):
+            return 'ERR malformed share'
+        with lock:
+            heard = listening.get(owner, 0)
+            key = (owner, parent)
+            if now - heard > LISTEN_FRESH:
+                return 'ERR not listening: open FrostHum and play music with this payout address'
+            if gate_counts.get(key, 0) >= SHARES_PER_BLOCK:
+                return 'ERR share limit for this block reached; wait for the next block'
+            gate_counts[key] = gate_counts.get(key, 0) + 1
+            if len(gate_counts) > 10000:
+                gate_counts.clear()
+        reply = node_rpc(cmd)
+        if reply.startswith('ERR '):
+            with lock:
+                gate_counts[key] -= 1
+        return reply
+    return 'ERR not allowed through the listen gateway'
+
+class GateHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(20)
+        try:
+            cmd = qdev_read(self.request)
+            try:
+                reply = gate(cmd)
+            except Exception as e:
+                reply = 'ERR node unavailable' if isinstance(e, OSError) else 'ERR ' + str(e)[:120]
+            qdev_send(self.request, reply)
+        except Exception:
+            pass
+
+class GateServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 # ---------- HTTP ----------
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'mqoin'
@@ -207,6 +297,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == '/api/config':
             return self.send(200, {'reward': REWARD, 'listen_seconds': LISTEN_SECONDS, 'mode': MODE, 'miner': MINER_ON,
+                                   'gateway': GATE_PORT,
                                    'network': 'FrostQore test chain' if NODE else 'test chain'})
         if url.path == '/api/miner':
             with lock:
@@ -266,6 +357,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 gap = now - s['last']
                 s['listened'] = min(LISTEN_SECONDS, s['listened'] + min(gap, BEAT_MAX_GAP))
                 s['last'] = now
+                listening[s['address']] = now
             return self.send(200, {'listened': int(s['listened'])})
         if path == '/api/listen/claim':
             if s['listened'] < LISTEN_SECONDS or now - s['started'] < LISTEN_SECONDS:
@@ -305,6 +397,10 @@ def main():
             if e.get('status') in ('queued', 'mining'):
                 payouts.put(e)
         threading.Thread(target=payout_worker, daemon=True).start()
+    if GATE_PORT:
+        g = GateServer((os.environ.get('MQOIN_GATE_HOST', '0.0.0.0'), GATE_PORT), GateHandler)
+        threading.Thread(target=g.serve_forever, daemon=True).start()
+        print(f'listen-to-mine gateway on port {GATE_PORT}', flush=True)
     host, port = os.environ.get('MQOIN_HOST', '127.0.0.1'), int(os.environ.get('MQOIN_PORT', 8314))
     print(f'mQoin on http://{host}:{port}  mode={MODE}  blocks={"node " + NODE if NODE else "demo"}', flush=True)
     http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()

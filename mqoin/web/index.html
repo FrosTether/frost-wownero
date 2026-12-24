@@ -46,6 +46,9 @@
   <section class="miner" aria-labelledby="miner-title">
     <h2 id="miner-title">FrostWeaver miner</h2>
     <p class="sub">Real RandomX mining on the test chain. Part A writes the wave as noise for 150 seconds, Part B searches for the block while the noise resolves. The sound of the block you mine is your reward.</p>
+    <div id="gate-box" class="warn" hidden>
+      <p><strong>Mine while you listen.</strong> In QoinWeaver on your phone, set the node to <span class="addr-inline" id="gate-addr"></span> and the payout to your address above. Your shares only count while music is playing here, and each 5-minute block is split among everyone listening and mining.</p>
+    </div>
     <canvas id="weave" width="1920" height="540" aria-label="Mining visualizer"></canvas>
     <div class="controls">
       <button id="mine" disabled>Mine one block</button>

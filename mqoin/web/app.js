@@ -64,6 +64,8 @@ async function loadBlocks() {
     : 'No mQoin server found, so rewards are off and the blocks are demo blocks.';
   renderBlocks();
   $('play').disabled = false;
+  $('gate-box').hidden = !state.config.gateway;
+  if (state.config.gateway) $('gate-addr').textContent = `${location.hostname}:${state.config.gateway}`;
 }
 
 function renderBlocks() {
