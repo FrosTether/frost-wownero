@@ -37,3 +37,9 @@ button:disabled{opacity:.45;cursor:default}
 footer{text-align:center;color:var(--muted);font-size:13px;padding:20px}
 @media (max-width:640px){.ears{grid-template-columns:repeat(2,1fr)}.time{margin-left:0}}
 #weave{aspect-ratio:1920/540;background:#03060b}
+h3{margin:14px 0 4px;font-size:16px}
+textarea{width:100%;font:15px/1.5 ui-monospace,monospace;background:#0a1018;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;margin:6px 0}
+.phrase{font:15px/1.8 ui-monospace,monospace;background:#0a1018;padding:12px;border-radius:10px;word-spacing:.4em}
+.tick{display:flex;gap:8px;align-items:center;margin:8px 0}
+input[type=password]{font:16px system-ui,sans-serif;background:#0a1018;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;flex:1;min-width:12em}
+.drive{margin-top:12px}

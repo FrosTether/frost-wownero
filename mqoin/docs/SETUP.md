@@ -16,13 +16,11 @@ One command at a time. Each step says what it does. Use a trusted Linux machine 
 
    Mining can only be started from a browser on the same machine.
 
-3. To pay listeners on the test chain, make a payer wallet from a key sound:
+3. To pay listeners on the test chain, make the payer wallet with FrostQore's own tool, since the node signs payouts with ML-DSA-65 today:
 
    ```sh
-   cargo run --release --manifest-path mqoin/tools/sinewallet/Cargo.toml -- export payer-key.wav payer.wallet
+   qoinlocker new payer.wallet
    ```
-
-   It asks for a password of 12 or more characters and prints the payer address. The file is the same format `qoinlocker new` writes.
 
 4. Mine to the payer address until a coinbase is mature (60 blocks), then start the server with the payer settings in `server/listen_server.py`'s header: `MQOIN_PAYER_WALLET`, `MQOIN_PAYER_ADDRESS`, `MQOIN_PAYER_INPUT` (the mature coinbase id) and `MQOIN_PAYER_PASSWORD_FILE`.
 

@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#070b12">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>mQoin · Sound money</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com; style-src 'self' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://www.googleapis.com https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>FrostHum · Sound money</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="logo" aria-hidden="true">∿</span> mQoin <small>Sound money</small></div>
+  <div class="brand"><span class="logo" aria-hidden="true">∿</span> FrostHum <small>mQoin · Sound money</small></div>
   <span class="badge" id="net">test chain · zero value</span>
 </header>
 
@@ -69,11 +69,32 @@
 
   <section class="wallet" aria-labelledby="wallet-title">
     <h2 id="wallet-title">Your 4-second wallet</h2>
-    <p class="sub">Your wallet is a 4-second sine. It holds a quantum-safe ML-DSA-65 key made from 256 random bits.</p>
+    <p class="sub">Your wallet is a 4-second sine. It holds an ML-DSA-87 key, the strongest quantum-safe level NIST has set, locked with your own 25-word phrase.</p>
+
     <div id="wallet-none">
-      <button id="make" class="primary">Make my wallet</button>
-      <label class="file">Open my wallet sound <input id="open" type="file" accept=".wav,audio/wav,audio/x-wav"></label>
+      <div class="row">
+        <button id="make" class="primary">Make my wallet</button>
+        <label class="file">Open my wallet sound or song <input id="open" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.opus"></label>
+      </div>
+      <div class="row" id="device-open-none" hidden><button id="device-open" class="primary">Unlock with this device</button></div>
+      <div class="drive" data-drive hidden>
+        <label for="drive-restore-pw">Or restore from Google Drive with your backup password</label>
+        <div class="row"><input id="drive-restore-pw" type="password" autocomplete="current-password"><button id="drive-restore">Restore from Drive</button></div>
+      </div>
+      <div id="unlock-box" hidden>
+        <label for="unlock-phrase">Type your 25 words to unlock it</label>
+        <textarea id="unlock-phrase" rows="3" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
+        <button id="unlock" class="primary">Unlock</button>
+      </div>
     </div>
+
+    <div id="phrase-box" class="warn" hidden>
+      <p><strong>These 25 words are the only way to spend from your wallet.</strong> Write them down on paper, in order. Never type them into any other site, and never post them. They are shown once.</p>
+      <p class="phrase" id="phrase"></p>
+      <label class="tick"><input id="wrote" type="checkbox"> I wrote down all 25 words</label>
+      <button id="lock" class="primary" disabled>Lock my wallet</button>
+    </div>
+
     <div id="wallet-have" hidden>
       <p class="addr-label">Address</p>
       <p class="addr" id="addr"></p>
@@ -81,20 +102,36 @@
         <button id="play-addr">Hear my address</button>
         <a id="dl-addr" class="btn" download="mqoin-address.wav">Save address sound</a>
         <button id="forget">Forget on this device</button>
+        <button id="device-open2" hidden>Unlock with this device</button>
       </div>
-      <div id="keybox" class="warn" hidden>
-        <p><strong>This sound is your private key.</strong> Anyone who hears a clean copy of it or gets the file can spend your coins. Save it somewhere private, like a paper backup. Never post it.</p>
+      <div id="keybox" hidden>
+        <h3>Back up your wallet</h3>
+        <p class="sub">The key sound is locked with your 25 words, so it is useless without them. Keep a copy anyway.</p>
         <div class="row">
           <a id="dl-key" class="btn primary" download="mqoin-key.wav">Save my key sound</a>
-          <button id="play-key">Hear it once, quietly</button>
+          <label class="file">Back it up into a song <input id="song" type="file" accept="audio/*"></label>
+          <a id="dl-song" class="btn" hidden>Save song backup</a>
         </div>
+        <div id="device-box" hidden>
+          <h3>Keep it on this phone</h3>
+          <p class="sub">Locks your wallet behind your fingerprint, face or screen lock, with no password. It stays on this device only; your 25 words bring it back anywhere else.</p>
+          <button id="device-save">Keep on this device</button>
+        </div>
+        <div class="drive" data-drive hidden>
+          <h3>Google Drive backup</h3>
+          <p class="sub">Saves your 25 words and locked key to a hidden folder in your own Google Drive that only this app can see, sealed with a password you pick. Restoring needs your Google sign-in and that password.</p>
+          <div class="row"><input id="drive-pw" type="password" placeholder="Backup password, 12+ characters" autocomplete="new-password"><input id="drive-pw2" type="password" placeholder="Same password again" autocomplete="new-password"><button id="drive-save">Save to Drive</button></div>
+        </div>
+        <p class="sub small" id="song-text">A song backup is your track with the locked key sound added to its end. You can post it, on SoundCloud or anywhere, and restore from a download of it with your 25 words. It still plays after MP3, AAC and Opus compression.</p>
       </div>
+      <p class="sub small" id="forget-text"></p>
     </div>
-    <p class="sub small">The address sound is safe to share: it only says where to send coins. This page never uploads your key or keeps it after you leave.</p>
+    <p class="sub small" id="wallet-msg" role="status"></p>
+    <p class="sub small">The address sound is safe to share: it only says where to send coins. This page never uploads your key or your words.</p>
   </section>
 </main>
 
-<footer>mQoin runs on the FrostQore test chain. Test coins have no value. <span id="srv"></span></footer>
+<footer>FrostHum runs mQoin on the FrostQore test chain. Test coins have no value. <span id="srv"></span></footer>
 <script type="module" src="app.js"></script>
 </body>
 </html>

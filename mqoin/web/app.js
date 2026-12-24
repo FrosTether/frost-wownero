@@ -1,6 +1,8 @@
 import * as S from './sine4.js';
 import * as T from './tones.js';
 import * as M from './miner.js';
+import * as D from './drive.js';
+import * as V from './device.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -300,20 +302,33 @@ async function loadRewards() {
 }
 
 // ---------- wallet ----------
-let fresh = null; // {seed, wallet}: only in memory, only right after making it
-function wavUrl(kind, payload) {
-  return URL.createObjectURL(new Blob([S.toWav(S.render(kind, payload))], { type: 'audio/wav' }));
+// Nothing secret is stored. The seed lives only in memory while it is needed,
+// the 25 words are shown once, and only the locked key sound can be saved.
+let draft = null;  // {seed, phrase}: a new wallet before it is locked
+let locked = null; // the 52 locked bytes the key sound carries, for backups
+let opened = null; // decoded locked bytes waiting for the phrase
+let secret = null; // {phrase, locked, address} while the wallet is open, for a Drive backup
+const say = (t) => { $('wallet-msg').textContent = t; };
+function wavUrl(kind, body) {
+  return URL.createObjectURL(new Blob([S.toWav(S.render(kind, body))], { type: 'audio/wav' }));
 }
 function showWallet() {
   const have = !!state.address;
-  $('wallet-none').hidden = have;
+  $('wallet-none').hidden = have || !!draft;
+  $('phrase-box').hidden = !draft;
   $('wallet-have').hidden = !have;
   if (have) {
     $('addr').textContent = state.address;
     $('dl-addr').href = wavUrl('address', S.unhex(state.address));
   }
-  $('keybox').hidden = !fresh;
-  if (fresh) $('dl-key').href = wavUrl('key', fresh.seed);
+  $('keybox').hidden = !locked;
+  $('device-box').hidden = !V.supported() || !secret;
+  const kept = V.record();
+  $('device-open-none').hidden = !kept;
+  $('device-open2').hidden = !(kept && have && !secret && kept.address === state.address);
+  if (locked) $('dl-key').href = wavUrl('key', locked);
+  $('forget-text').textContent = have && !locked
+    ? 'To make a backup again, open your key sound or song with your 25 words.' : '';
   showReward();
   loadRewards();
 }
@@ -325,31 +340,110 @@ function setAddress(a) {
   if (a && state.playing) startListening();
 }
 $('make').onclick = () => {
-  const seed = S.newSeed();
-  const w = S.walletFromSeed(seed);
-  // read the sound back before showing it, so a bad render can never cost a key
-  const [L] = S.render('key', seed);
-  const back = S.decode('key', L);
-  if (S.hex(back) !== S.hex(seed)) throw new Error('wallet sound failed its own check');
-  fresh = { seed, wallet: w };
-  setAddress(w.address);
+  draft = { seed: S.newSeed(), phrase: S.newPhrase() };
+  $('phrase').textContent = draft.phrase;
+  $('wrote').checked = false;
+  $('lock').disabled = true;
+  say('');
+  showWallet();
 };
+$('wrote').onchange = (e) => { $('lock').disabled = !e.target.checked; };
+$('lock').onclick = async () => {
+  $('lock').disabled = true;
+  say('Locking your key with your 25 words…');
+  try {
+    const body = await S.lockSeed(draft.seed, draft.phrase);
+    // read the sound back and unlock it before showing it, so a bad render can never cost a key
+    const [L] = S.render('key', body);
+    const back = await S.unlockSeed(S.decode('key', L), draft.phrase);
+    if (S.hex(back) !== S.hex(draft.seed)) throw new Error('the key sound failed its own check');
+    const { address } = S.walletFromSeed(draft.seed);
+    const phraseKept = draft.phrase;
+    draft.seed.fill(0); back.fill(0);
+    draft = null;
+    $('phrase').textContent = '';
+    locked = body;
+    secret = { phrase: phraseKept, locked: body, address };
+    say('Your wallet is ready. Save the key sound or a song backup now.');
+    setAddress(address);
+  } catch (e) {
+    say(e.message);
+    $('lock').disabled = false;
+  }
+};
+
+async function samplesOf(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF') return S.fromWav(bytes);
+  const off = new OfflineAudioContext(2, 1, S.RATE);
+  const buf = await off.decodeAudioData(bytes.buffer);
+  return { samples: buf.getChannelData(0), rate: buf.sampleRate, buffer: buf };
+}
 $('open').onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f) return;
+  say('Looking for your wallet in that sound…');
   try {
-    const { samples, rate } = S.fromWav(new Uint8Array(await f.arrayBuffer()));
-    const seed = S.decode('key', samples, rate);
-    setAddress(S.walletFromSeed(seed).address);
-    seed.fill(0);
+    const { samples, rate } = await samplesOf(f);
+    opened = S.decode('key', samples, rate);
+    $('unlock-box').hidden = false;
+    $('unlock-phrase').value = '';
+    $('unlock-phrase').focus();
+    say('Found it. Type your 25 words to unlock it.');
   } catch (err) {
-    alert(err.message);
+    say(err.message);
   }
 };
-function playSound(kind, payload, level) {
+$('unlock').onclick = async () => {
+  if (!opened) return;
+  $('unlock').disabled = true;
+  say('Unlocking…');
+  try {
+    const phrase = S.normalizePhrase($('unlock-phrase').value);
+    const seed = await S.unlockSeed(opened, phrase);
+    const { address } = S.walletFromSeed(seed);
+    seed.fill(0);
+    locked = opened;
+    secret = { phrase, locked, address };
+    opened = null;
+    $('unlock-phrase').value = '';
+    $('unlock-box').hidden = true;
+    say('Unlocked.');
+    setAddress(address);
+  } catch (err) {
+    say(err.message);
+  } finally {
+    $('unlock').disabled = false;
+  }
+};
+
+$('song').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f || !locked) return;
+  $('song-text').textContent = 'Adding your locked key to the end of the song…';
+  try {
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    const off = new OfflineAudioContext(2, 1, S.RATE);
+    const buf = await off.decodeAudioData(bytes.buffer);
+    const chans = [buf.getChannelData(0), buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)];
+    const song = S.songWithKey(chans, locked, buf.sampleRate);
+    // check the backup before offering it
+    S.decode('key', song[0], buf.sampleRate);
+    const a = $('dl-song');
+    a.href = URL.createObjectURL(new Blob([S.toWav(song, buf.sampleRate)], { type: 'audio/wav' }));
+    a.download = f.name.replace(/\.[^.]+$/, '') + ' (mQoin backup).wav';
+    a.hidden = false;
+    $('song-text').textContent = 'Your song backup is ready. Its last 4 seconds are your locked key. Post it if you like; it is useless without your 25 words.';
+  } catch (err) {
+    $('song-text').textContent = 'That song could not be read: ' + err.message;
+  }
+};
+
+function playSound(kind, body, level) {
   audio();
-  const [L, R] = S.render(kind, payload, ctx.sampleRate);
+  const [L, R] = S.render(kind, body, ctx.sampleRate);
   const buf = ctx.createBuffer(2, L.length, ctx.sampleRate);
   buf.copyToChannel(L, 0); buf.copyToChannel(R, 1);
   const src = ctx.createBufferSource(), gain = ctx.createGain();
@@ -359,17 +453,98 @@ function playSound(kind, payload, level) {
   src.start();
 }
 $('play-addr').onclick = () => playSound('address', S.unhex(state.address), 0.3);
-$('play-key').onclick = () => fresh && playSound('key', fresh.seed, 0.15);
+let forgetArmed = false;
 $('forget').onclick = () => {
-  if (fresh && !confirm('If you have not saved your key sound, this wallet and its coins are gone for good. Forget it anyway?')) return;
-  fresh?.seed.fill(0);
-  fresh = null;
+  if (locked && !forgetArmed) {
+    forgetArmed = true;
+    $('forget').textContent = 'Press again to forget';
+    say('If you have not saved your key sound or a song backup, and written down your 25 words, this wallet and its coins are gone for good.');
+    return;
+  }
+  forgetArmed = false;
+  $('forget').textContent = 'Forget on this device';
+  locked = null;
+  secret = null;
+  if (V.record()?.address === state.address) V.forget();
+  say('');
   setAddress(null);
 };
-window.addEventListener('beforeunload', (e) => { if (fresh) { e.preventDefault(); e.returnValue = ''; } });
-$('dl-key').addEventListener('click', () => setTimeout(() => {
-  $('keybox').querySelector('p').insertAdjacentHTML('beforeend', ' <em>Saved. Open it with “Open my wallet sound” to check it before you use this address.</em>');
-}, 50), { once: true });
+window.addEventListener('beforeunload', (e) => { if (draft) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- kept on this device (passkey) ----------
+$('device-save').onclick = async () => {
+  if (!secret) return;
+  $('device-save').disabled = true;
+  say('Follow your phone\'s prompt to save a passkey for FrostHum…');
+  try {
+    await V.save(secret);
+    say('Your wallet is kept on this device. Next time, unlock it with your fingerprint, face or screen lock.');
+    showWallet();
+  } catch (e) {
+    say(e.name === 'NotAllowedError' ? 'The passkey prompt was closed. Nothing was saved.' : e.message);
+  } finally {
+    $('device-save').disabled = false;
+  }
+};
+async function openDevice() {
+  say('Unlocking with this device…');
+  try {
+    const b = await V.open();
+    const seed = await S.unlockSeed(b.locked, b.phrase);
+    const { address } = S.walletFromSeed(seed);
+    seed.fill(0);
+    if (address !== b.address) throw new Error('the wallet kept here does not match its own address');
+    locked = b.locked;
+    secret = { phrase: b.phrase, locked: b.locked, address };
+    say('Unlocked.');
+    setAddress(address);
+  } catch (e) {
+    say(e.name === 'NotAllowedError' ? 'The unlock prompt was closed.' : e.message);
+  }
+}
+$('device-open').onclick = openDevice;
+$('device-open2').onclick = openDevice;
+
+// ---------- Google Drive backup ----------
+for (const el of document.querySelectorAll('[data-drive]')) el.hidden = !D.available();
+$('drive-save').onclick = async () => {
+  if (!secret) return say('Open your wallet with your 25 words first.');
+  const pw = $('drive-pw').value;
+  if (pw !== $('drive-pw2').value) return say('The two passwords are not the same.');
+  const problem = D.passwordProblem(pw);
+  if (problem) return say(problem);
+  $('drive-save').disabled = true;
+  say('Sealing your backup and saving it to Google Drive…');
+  try {
+    await D.save(secret, pw);
+    $('drive-pw').value = $('drive-pw2').value = '';
+    say('Saved to your Google Drive and checked. Remember the backup password: it is not stored anywhere.');
+  } catch (e) {
+    say(e.message);
+  } finally {
+    $('drive-save').disabled = false;
+  }
+};
+$('drive-restore').onclick = async () => {
+  $('drive-restore').disabled = true;
+  say('Opening your Google Drive backup…');
+  try {
+    const b = await D.restore($('drive-restore-pw').value);
+    const seed = await S.unlockSeed(b.locked, b.phrase);
+    const { address } = S.walletFromSeed(seed);
+    seed.fill(0);
+    if (address !== b.address) throw new Error('the Drive backup does not match its own address');
+    locked = b.locked;
+    secret = { phrase: b.phrase, locked: b.locked, address };
+    $('drive-restore-pw').value = '';
+    say('Restored from Google Drive.');
+    setAddress(address);
+  } catch (e) {
+    say(e.message);
+  } finally {
+    $('drive-restore').disabled = false;
+  }
+};
 
 // ---------- FrostWeaver miner (real rounds only) ----------
 const weave = new M.Weave($('weave'));
