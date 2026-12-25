@@ -11,7 +11,7 @@ const LISTEN_NEEDED = 300;
 const BEAT_EVERY = 10;
 
 const state = {
-  config: { reward: '3.14159265', listen_seconds: LISTEN_NEEDED, mode: 'offline', network: 'test chain' },
+  config: { listen_seconds: LISTEN_NEEDED, network: 'test chain' },
   server: false,
   blocks: [],
   current: null,      // index into blocks
@@ -266,7 +266,7 @@ setInterval(async () => {
   const visible = document.visibilityState === 'visible';
   if (!state.playing || !visible) return;
   if (!state.server || !state.session) {
-    state.listened = Math.min(LISTEN_NEEDED, state.listened + BEAT_EVERY);
+    state.listened += BEAT_EVERY;
     return showReward();
   }
   try {
@@ -277,41 +277,29 @@ setInterval(async () => {
     $('reward-text').textContent = e.message;
   }
   showReward();
+  loadRewards();
 }, BEAT_EVERY * 1000);
 
 function showReward() {
   const need = state.config.listen_seconds || LISTEN_NEEDED;
-  const done = Math.min(state.listened, need);
+  const done = state.listened % need; // time into the current 5-minute block
   $('bar-fill').style.width = `${(100 * done) / need}%`;
-  const ready = done >= need && state.server && state.session && state.address;
-  $('claim').disabled = !ready;
-  if (!state.address) $('reward-text').textContent = 'Make or open a wallet below to earn while you listen.';
-  else if (!state.server) $('reward-text').textContent = `Listened ${fmt(done)} of ${fmt(need)}. Rewards need the mQoin server.`;
-  else if (ready) $('reward-text').textContent = `You listened for ${fmt(need)}. Claim ${state.config.reward} FQN.`;
-  else $('reward-text').textContent = `Listened ${fmt(done)} of ${fmt(need)} for ${state.config.reward} FQN.`;
+  if (!state.address) $('reward-text').textContent = 'Make or open a wallet below to mine while you listen.';
+  else if (!state.server) $('reward-text').textContent = 'Mining needs the mQoin server, so nothing is minted here.';
+  else if (!state.playing) $('reward-text').textContent = 'Press play. Shares mined to this wallet only count while it is listening.';
+  else $('reward-text').textContent = `Listening for ${fmt(done)} of this block. Shares mined to this wallet count now, and your cut depends on how many others are listening.`;
 }
-$('claim').onclick = async () => {
-  $('claim').disabled = true;
-  try {
-    const r = await api('/api/listen/claim', { session: state.session });
-    state.session = null;
-    state.listened = 0;
-    $('reward-text').textContent = r.message;
-    await loadRewards();
-    if (state.playing) startListening();
-  } catch (e) {
-    $('reward-text').textContent = e.message;
-  }
-  showReward();
-};
+let rewardsAt = 0;
 async function loadRewards() {
-  if (!state.server || !state.address) return;
+  if (!state.server || !state.address || Date.now() - rewardsAt < 20000) return;
+  rewardsAt = Date.now();
   try {
-    const { rewards } = await api(`/api/rewards?address=${state.address}`);
+    const { earned, balance, note } = await api(`/api/rewards?address=${state.address}`);
+    $('balance').textContent = balance ? `On the test chain: ${balance.available} FQN ready, ${balance.immature} FQN still maturing.` : (note || '');
     const ul = $('rewards');
-    ul.replaceChildren(...rewards.slice(-5).reverse().map((r) => {
+    ul.replaceChildren(...earned.slice(-5).reverse().map((r) => {
       const li = document.createElement('li');
-      li.textContent = `${r.amount} FQN · ${r.status}${r.tx ? ' · tx ' + r.tx.slice(0, 12) + '…' : ''} · ${new Date(r.at * 1000).toLocaleString()}`;
+      li.textContent = `Block ${r.height}: ${r.amount} FQN${r.tone ? ` · minted under ${r.tone} Hz` : ''}`;
       return li;
     }));
   } catch { /* the list is optional */ }

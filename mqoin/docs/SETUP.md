@@ -16,12 +16,10 @@ One command at a time. Each step says what it does. Use a trusted Linux machine 
 
    Mining can only be started from a browser on the same machine.
 
-3. To pay listeners on the test chain, make the payer wallet with FrostQore's own tool, since the node signs payouts with ML-DSA-65 today:
+3. Listeners are paid by the chain itself, not by this server. Start the gateway on an OM-REHEARSAL node so shares mined while someone listens reach it:
 
    ```sh
-   qoinlocker new payer.wallet
+   MQOIN_NODE_PORT=PORT MQOIN_GATE_PORT=47110 MQOIN_SEALER=1 python3 mqoin/server/listen_server.py
    ```
 
-4. Mine to the payer address until a coinbase is mature (60 blocks), then start the server with the payer settings in `server/listen_server.py`'s header: `MQOIN_PAYER_WALLET`, `MQOIN_PAYER_ADDRESS`, `MQOIN_PAYER_INPUT` (the mature coinbase id) and `MQOIN_PAYER_PASSWORD_FILE`.
-
-Each payout is one transfer mined in one 5-minute round, so claims are paid in order, one per round.
+There is no payer wallet and no fixed payout: each block's coins are split by consensus, 80% across the shares of the last 12 blocks and 20% to verifier nodes.

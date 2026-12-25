@@ -15,7 +15,7 @@ reward(n) = max( floor(10^8 × 31.337 × e^(−n / 859,973)) , 0.61803398 )   in
 
 ## The one limit
 
-A ledger can only store whole units. FQN has 8 decimals, so each block records the first 8 decimals of its irrational reward, cut off, not rounded. The number behind the reward is irrational; the amount in the wallet is that number to 8 places. The same is true of π FQN for listening: 3.14159265.
+A ledger can only store whole units. FQN has 8 decimals, so each block records the first 8 decimals of its irrational reward, cut off, not rounded. The number behind the reward is irrational; the amount in the wallet is that number to 8 places.
 
 ## Supply
 

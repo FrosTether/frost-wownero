@@ -1,25 +1,19 @@
 #!/usr/bin/env python3
-"""mQoin listen server: serves the web app, the block feed and listening rewards.
+"""mQoin listen server: serves the web app, the block feed and listen-to-mine.
 
-    python3 listen_server.py                      # demo blocks, rewards kept in a test ledger
+    python3 listen_server.py                      # demo blocks, nothing is minted
     MQOIN_NODE_PORT=PORT python3 listen_server.py # read real blocks from a FrostQore node
 
-Listening rewards are pi FrostQoins (3.14159265 FQN) after 300 seconds of playback,
-counted from the app's heartbeats. In "ledger" mode a claim is written to
-rewards.jsonl and nothing is paid. In "chain" mode (all MQOIN_PAYER_* settings
-present) each claim becomes a real transfer on the zero-value FrostQore test chain:
-qoinlocker signs it from the payer wallet and frostweaver mines it in a round.
+New coins come only from mining while music plays. The app's heartbeats tell
+the gateway who is listening; a share mined to that wallet is passed to the node
+only then, and the node's consensus splits each block (80% to the shares of the
+last 12 blocks, 20% to verifier nodes). There is no fixed payout and no payer
+wallet: /api/rewards only reads what the chain paid an address.
 
 Settings (environment):
   MQOIN_HOST, MQOIN_PORT        where to listen (default 127.0.0.1:8314)
-  MQOIN_DATA                    folder for rewards.jsonl and payer state (default ./mqoin-data)
+  MQOIN_DATA                    folder for this server's state (default ./mqoin-data)
   MQOIN_NODE_PORT               qoin-node RPC port, read with `icelynx PORT [HEIGHT]`
-  MQOIN_PAYER_WALLET            payer wallet file (QDEVSK01, made by qoinlocker or sinewallet)
-  MQOIN_PAYER_ADDRESS           payer address (64 hex), also mines the payout rounds
-  MQOIN_PAYER_INPUT             txid of a mature output the payer owns, used for the first payout
-  MQOIN_PAYER_PASSWORD_FILE     file holding the payer wallet password (mode 600)
-  MQOIN_COOLDOWN                seconds between claims for one address (default 3600)
-  MQOIN_IP_DAILY                claims per IP address per day (default 6)
   MQOIN_GATE_PORT               open the listen-to-mine gateway on this port (needs MQOIN_NODE_PORT
                                 on an OM-REHEARSAL node). Phones point QoinWeaver at HOST:GATE_PORT.
                                 A share is passed to the node only while its payout address is
@@ -34,23 +28,16 @@ Settings (environment):
                                 (only from 127.0.0.1; one round at a time; needs MQOIN_NODE_PORT)
 This is test software. Test coins have no value. Keep the node RPC on loopback.
 """
-import hashlib, http.server, json, os, queue, re, secrets, subprocess, sys, threading, time
+import hashlib, http.server, json, os, re, secrets, subprocess, sys, threading, time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 WEB = Path(__file__).resolve().parent.parent / 'web'
 DATA = Path(os.environ.get('MQOIN_DATA', 'mqoin-data')).resolve()
-REWARD_ATOMIC = 314159265            # floor(pi * 10^8)
-REWARD = '3.14159265'
-FEE_ATOMIC = 1000
-LISTEN_SECONDS = 300
+LISTEN_SECONDS = 300                 # one block
 BEAT_MAX_GAP = 15                    # a heartbeat counts at most this many seconds
-COOLDOWN = int(os.environ.get('MQOIN_COOLDOWN', 3600))
-IP_DAILY = int(os.environ.get('MQOIN_IP_DAILY', 6))
 NODE = os.environ.get('MQOIN_NODE_PORT')
 GATE_PORT = int(os.environ['MQOIN_GATE_PORT']) if os.environ.get('MQOIN_GATE_PORT') and NODE else None
-PAYER = {k: os.environ.get('MQOIN_PAYER_' + k) for k in ('WALLET', 'ADDRESS', 'INPUT', 'PASSWORD_FILE')}
-MODE = 'chain' if NODE and all(PAYER.values()) else 'ledger'
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
 TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
          '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.json': 'application/json'}
@@ -58,7 +45,6 @@ TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=u
 lock = threading.Lock()
 node_job = threading.Lock()   # one FrostWeaver round at a time on the node
 sessions = {}       # id -> {address, ip, started, last, listened}
-payouts = queue.Queue()
 
 
 SOLFEGGIO = (174, 285, 396, 417, 528, 639, 741, 852, 963)
@@ -80,16 +66,25 @@ def demo_blocks(n):
     return [{'height': h, 'hash': hashlib.sha3_256(f'MQOIN_DEMO_BLOCK_V1:{h}'.encode()).hexdigest(), 'demo': True}
             for h in range(tip - n + 1, tip + 1)]
 
+def chain_height():
+    """Blocks on the node: the third field of its status line (NET ID HEIGHT ...)."""
+    return int(node_rpc('status').split()[2])
+
 def node_blocks(n):
-    status = run('icelynx', NODE, timeout=30).split()
-    count = int(status[2])
+    count = chain_height()
     out = []
     for h in range(max(0, count - n), count):
-        line = run('icelynx', NODE, h, timeout=30).splitlines()[0]
+        lines = run('icelynx', NODE, h, timeout=30).splitlines()
+        line = lines[0]
         block = re.search(r'\bblock=([0-9a-f]{64})', line)
         tone = re.search(r'\bsealed_by=[0-9a-f]{64} tone=(\d+)Hz', line)
         if block:
-            out.append({'height': h, 'hash': block.group(1), 'tone': int(tone.group(1)) if tone else None})
+            paid = dict(m.groups() for m in (re.match(r'reward owner=([0-9a-f]{64}) amount=([0-9.]+)', l) for l in lines[1:]) if m)
+            tones = {o: int(t) for o, t in (m.groups() for m in (re.match(r'share owner=([0-9a-f]{64}) nonce=\d+ tone=(\d+)Hz', l) for l in lines[1:]) if m)}
+            winner = re.search(r'\bsealed_by=([0-9a-f]{64})', line)
+            if winner and tone:
+                tones.setdefault(winner.group(1), int(tone.group(1)))
+            out.append({'height': h, 'hash': block.group(1), 'tone': int(tone.group(1)) if tone else None, 'paid': paid, 'tones': tones})
     return out
 
 def blocks(n):
@@ -126,54 +121,19 @@ def qoin_me_name(address):
     return name
 
 
-# ---------- reward ledger ----------
-def ledger():
-    f = DATA / 'rewards.jsonl'
-    return [json.loads(l) for l in f.read_text().splitlines() if l.strip()] if f.exists() else []
-
-def append(entry):
-    with lock, open(DATA / 'rewards.jsonl', 'a') as f:
-        f.write(json.dumps(entry, sort_keys=True) + '\n')
-
-def update(entry_id, **fields):
-    with lock:
-        f = DATA / 'rewards.jsonl'
-        rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
-        for r in rows:
-            if r['id'] == entry_id:
-                r.update(fields)
-        tmp = f.with_suffix('.tmp')
-        tmp.write_text(''.join(json.dumps(r, sort_keys=True) + '\n' for r in rows))
-        tmp.replace(f)
-
-
-# ---------- chain payouts ----------
-def payer_input():
-    f = DATA / 'payer-input'
-    return f.read_text().strip() if f.exists() else PAYER['INPUT']
-
-def pay(entry):
-    """One transfer per mining round: sign from the payer's last change output, then mine it."""
-    password = Path(PAYER['PASSWORD_FILE']).read_bytes().strip() + b'\n'
-    tip = run('icelynx', NODE, timeout=30).split()[3]
-    out = DATA / f"{entry['id']}.tx"
-    signed = run('qoinlocker', 'sign-qtst', PAYER['WALLET'], tip, payer_input(), entry['address'],
-                 REWARD_ATOMIC, FEE_ATOMIC, out, stdin=password)
-    txid = re.search(r'[0-9a-f]{64}', signed).group(0)
-    with node_job:
-        run('frostweaver', NODE, PAYER['ADDRESS'], 1, out, timeout=1200)
-    (DATA / 'payer-input').write_text(txid)   # the change output pays the next listener
-    return txid
-
-def payout_worker():
-    while True:
-        entry = payouts.get()
-        try:
-            update(entry['id'], status='mining')
-            update(entry['id'], status='paid', tx=pay(entry))
-        except Exception as e:
-            print('payout failed:', entry['id'], e, file=sys.stderr)
-            update(entry['id'], status='failed: ' + str(e)[:120])
+# ---------- what the chain paid a listener ----------
+def earnings(address):
+    """Rewards a listener's wallet got in recent blocks, read from the node. Nothing is paid here."""
+    if not NODE:
+        return {'earned': [], 'balance': None, 'note': 'Demo blocks: nothing is minted without a FrostQore node.'}
+    try:
+        earned = [{'height': b['height'], 'amount': b['paid'][address], 'tone': b.get('tones', {}).get(address)}
+                  for b in blocks(24) if address in b.get('paid', {})]
+        bal = dict(kv.split('=') for kv in node_rpc(f'balance {address}').split())
+    except Exception as e:
+        print('earnings read failed:', e, file=sys.stderr)
+        return {'earned': [], 'balance': None, 'note': 'The node could not be read just now.'}
+    return {'earned': earned, 'balance': bal}
 
 
 # ---------- real mining (FrostWeaver) ----------
@@ -198,8 +158,7 @@ def mine_round(address):
             code = p.wait()
         if code:
             raise RuntimeError(err or 'round ended without a block')
-        status = run('icelynx', NODE, timeout=30).split()
-        tip = int(status[2]) - 1
+        tip = chain_height() - 1
         line = run('icelynx', NODE, tip, timeout=30).splitlines()[0]
         found = re.search(r'\bblock=([0-9a-f]{64})', line)
         payout = re.search(r'\bpayout=([0-9.]+)', line)
@@ -380,7 +339,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         if url.path == '/api/config':
-            return self.send(200, {'reward': REWARD, 'listen_seconds': LISTEN_SECONDS, 'mode': MODE, 'miner': MINER_ON,
+            return self.send(200, {'listen_seconds': LISTEN_SECONDS, 'mint': 'mining only', 'miner': MINER_ON,
                                    'gateway': GATE_PORT, 'sealer': SEALER_ON,
                                    'network': 'FrostQore test chain' if NODE else 'test chain'})
         if url.path == '/api/miner':
@@ -398,7 +357,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             a = parse_qs(url.query).get('address', [''])[0]
             if not HEX64.match(a):
                 return self.err(400, 'That is not a FrostQore address.')
-            return self.send(200, {'rewards': [r for r in ledger() if r['address'] == a]})
+            return self.send(200, earnings(a))
         path = (WEB / url.path.lstrip('/')).resolve() if url.path != '/' else WEB / 'index.html'
         if WEB not in path.parents and path != WEB / 'index.html' or not path.is_file():
             return self.err(404, 'not found')
@@ -444,50 +403,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == '/api/listen/beat':
             with lock:
                 gap = now - s['last']
-                s['listened'] = min(LISTEN_SECONDS, s['listened'] + min(gap, BEAT_MAX_GAP))
+                s['listened'] += min(gap, BEAT_MAX_GAP)
                 s['last'] = now
                 listening[s['address']] = now
                 if int(body.get('tone') or 0) in SOLFEGGIO:
                     listen_tone[s['address']] = int(body['tone'])
             return self.send(200, {'listened': int(s['listened'])})
-        if path == '/api/listen/claim':
-            if s['listened'] < LISTEN_SECONDS or now - s['started'] < LISTEN_SECONDS:
-                return self.err(403, 'Keep listening: the reward needs 5 full minutes.')
-            rows = ledger()
-            if any(r['address'] == s['address'] and now - r['at'] < COOLDOWN for r in rows):
-                return self.err(429, f'This wallet already earned a reward in the last {COOLDOWN // 60} minutes.')
-            if sum(1 for r in rows if r.get('ip_hash') == iphash(s['ip']) and now - r['at'] < 86400) >= IP_DAILY:
-                return self.err(429, 'Daily reward limit reached for this network.')
-            entry = {'id': secrets.token_hex(8), 'address': s['address'], 'amount': REWARD, 'atomic': REWARD_ATOMIC,
-                     'at': int(now), 'ip_hash': iphash(s['ip']),
-                     'status': 'queued' if MODE == 'chain' else 'recorded (test ledger)'}
-            append(entry)
-            with lock:
-                sessions.pop(str(body['session']), None)
-            if MODE == 'chain':
-                payouts.put(entry)
-                msg = f'{REWARD} FQN is queued. It is paid in the next mining round, about 5 minutes.'
-            else:
-                msg = f'{REWARD} FQN is recorded in the test ledger. It is paid once the payer wallet is connected.'
-            return self.send(200, {'message': msg, 'reward': entry})
         self.err(404, 'not found')
-
-
-SALT = secrets.token_bytes(16)
-def iphash(ip):
-    salt_file = DATA / 'ip-salt'
-    if not salt_file.exists():
-        salt_file.write_bytes(SALT)
-    return hashlib.sha3_256(salt_file.read_bytes() + ip.encode()).hexdigest()[:16]
 
 
 def main():
     DATA.mkdir(parents=True, exist_ok=True)
-    if MODE == 'chain':
-        for e in ledger():
-            if e.get('status') in ('queued', 'mining'):
-                payouts.put(e)
-        threading.Thread(target=payout_worker, daemon=True).start()
     if SEALER_ON:
         threading.Thread(target=sealer_loop, daemon=True).start()
         print('sealer on: the 20% goes to a listener each block', flush=True)
@@ -496,7 +422,7 @@ def main():
         threading.Thread(target=g.serve_forever, daemon=True).start()
         print(f'listen-to-mine gateway on port {GATE_PORT}', flush=True)
     host, port = os.environ.get('MQOIN_HOST', '127.0.0.1'), int(os.environ.get('MQOIN_PORT', 8314))
-    print(f'mQoin on http://{host}:{port}  mode={MODE}  blocks={"node " + NODE if NODE else "demo"}', flush=True)
+    print(f'mQoin on http://{host}:{port}  blocks={"node " + NODE if NODE else "demo"}', flush=True)
     http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 
