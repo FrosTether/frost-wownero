@@ -12,7 +12,7 @@ Everything here runs on the zero-value FrostQore test chain. Test coins have no 
 | Keep on this phone | Locks the wallet behind the fingerprint, face or screen lock with a passkey (WebAuthn PRF). No password; the 25 words are the way back on a new device. | `web/device.js` |
 | Google Drive backup | Optional. Saves the 25 words and locked key to the user's own hidden Drive app folder, sealed with a backup password. Needs an OAuth client ID in `web/config.js`. | `web/drive.js` |
 | Listening rewards | 5 minutes of listening earns π FQN (3.14159265). | `server/listen_server.py` |
-| Listen to mine | A gateway in front of the FrostQore node passes a phone's RandomX shares only while that address is playing music in FrostHum. Each 5-minute block pays 80% across the shares of the last 12 blocks, and the sealer's 20% goes to one listener who mined in that block, picked by shares. Running the node earns nothing, and with no one listening no block is sealed. | `server/listen_server.py`, `deploy/first-listen-node.sh` |
+| Listen to mine | A gateway in front of the FrostQore node passes a phone's RandomX shares only while that address is playing music in FrostHum. Each 5-minute block pays 80% across the listeners' shares of the last 12 blocks and 20% to the verifier nodes that rebuilt the previous block's sine (FrostQore branch frosthum/verifier-reward). Running the node earns nothing, and with no one listening no block is sealed. | `server/listen_server.py`, `deploy/first-listen-node.sh` |
 | FrostWeaver miner view | Shows a real FrostWeaver round as it runs: noise while Part A writes the wave, resolving while Part B searches with RandomX. The accepted block's own sound plays as your reward. Nothing is shown without a real round. | `web/miner.js`, `/api/miner` |
 | Irrational emission | Proposed block reward: 31.337 FQN at block 0, then 31.337 × e^(−n/859,973), halving every 5 years 8 months, with a tail of 1/φ = 0.61803398 FQN. | `docs/EMISSION.md`, `tools/emission.py` |
 
@@ -35,6 +35,12 @@ git clone -b mqoin/listener-app https://github.com/FrosTether/frost-wownero && s
 ```
 
 It prints the app address and the miner address for QoinWeaver.
+
+A verifier node earns from each block's 20% by rebuilding the previous block's sine and proving it with RandomX work, from any machine with FrostQore built:
+
+```sh
+while true; do frostweaver SERVER:47110 YOUR_ADDRESS --verify; sleep 20; done
+```
 
 ## Putting it up
 

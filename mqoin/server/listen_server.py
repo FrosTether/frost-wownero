@@ -25,10 +25,11 @@ Settings (environment):
                                 A share is passed to the node only while its payout address is
                                 listening in FrostHum, so coins are minted only by listening.
   MQOIN_GATE_HOST               address the gateway listens on (default 0.0.0.0)
-  MQOIN_SEALER=1                seal blocks on this node, paying the sealer's 20% to a listener
-                                who mined in the current block (picked at random, weighted by
-                                their shares). No one is paid for running the node, and with
-                                no one listening no blocks are sealed, so nothing is minted.
+  MQOIN_SEALER=1                seal blocks on this node for a listener who mined in the current
+                                block (picked at random, weighted by their shares). The block's
+                                20% goes to its verifier nodes by consensus (to that listener only
+                                if no verifier attested). No one is paid for running the node, and
+                                with no one listening no blocks are sealed, so nothing is minted.
   MQOIN_MINER=1                 let this machine's own browser start real FrostWeaver rounds
                                 (only from 127.0.0.1; one round at a time; needs MQOIN_NODE_PORT)
 This is test software. Test coins have no value. Keep the node RPC on loopback.
@@ -193,13 +194,13 @@ def mine_round(address):
 # length, then one command; one request per connection. The node's own public
 # port stays closed. This gateway passes read commands through and passes a
 # share only while its owner is listening. The node's consensus then splits
-# each block: 80% across the shares of the last 12 blocks and 20% to the
-# sealer, and the sealer pays its 20% to a listener (see sealer_loop), so the
-# more people listen and mine, the less each one earns per block.
+# each block: 80% across the shares of the last 12 blocks (the sealing listener
+# included) and 20% to the verifier nodes that rebuilt the parent block's sine,
+# so the more people listen and mine, the less each one earns per block.
 import socket, socketserver, struct
 LISTEN_FRESH = 30            # a listener counts as listening for 30 s after a heartbeat
 SHARES_PER_BLOCK = 4         # per address and parent, so no one fills the 32-share set alone
-GATE_READS = {'status', 'share-job', 'get', 'tape', 'balance', 'coins', 'reveal'}
+GATE_READS = {'status', 'share-job', 'verify-job', 'get', 'tape', 'balance', 'coins', 'reveal'}
 listening = {}               # address -> time of the last heartbeat while playing
 gate_counts = {}             # (address, parent) -> shares passed
 
@@ -253,6 +254,12 @@ def gate(cmd, now=None):
             with lock:
                 gate_counts[key] -= 1
         return reply
+    if args[0] == 'verify' and len(args) == 4:
+        # Verifier nodes rebuild the parent block's sine and attest with RandomX
+        # work; the node checks the proof. They need not be listening.
+        if not (HEX64.match(args[1].lower()) and HEX64.match(args[2].lower()) and args[3].isdigit()):
+            return 'ERR malformed verify'
+        return node_rpc(cmd)
     return 'ERR not allowed through the listen gateway'
 
 SEALER_ON = bool(NODE) and os.environ.get('MQOIN_SEALER') == '1'

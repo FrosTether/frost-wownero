@@ -5,9 +5,9 @@
 # On a fresh Ubuntu or Debian server, as root, from a checkout of this branch:
 #   sudo bash mqoin/deploy/first-listen-node.sh
 #
-# Every block goes to the people listening. 80% is split across the shares of
-# the last 12 blocks, and the sealer's 20% goes to one listener who mined in
-# that block, picked at random by shares. Running the node earns nothing. A
+# 80% of every block goes to the people listening, split across their shares
+# of the last 12 blocks. 20% goes to verifier nodes that rebuilt the previous
+# block's sine. Running the node earns nothing. A
 # share only gets through while its address is listening in FrostHum, and
 # with no one listening no block is sealed.
 #
@@ -31,7 +31,8 @@ mkdir -p "$SRC"
 [[ -x $SRC/cargo/bin/cargo ]] || curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain 1.88.0 --no-modify-path
 
 echo "== FrostQore"
-if [[ -d $SRC/frost-qore/.git ]]; then git -C "$SRC/frost-qore" pull -q --ff-only; else git clone -q https://github.com/FrosTether/frost-qore "$SRC/frost-qore"; fi
+FQ_BRANCH=${FQ_BRANCH:-frosthum/verifier-reward}   # verifier rewards; merge into main to drop this
+if [[ -d $SRC/frost-qore/.git ]]; then git -C "$SRC/frost-qore" fetch -q origin "$FQ_BRANCH" && git -C "$SRC/frost-qore" checkout -q -B "$FQ_BRANCH" FETCH_HEAD; else git clone -q -b "$FQ_BRANCH" https://github.com/FrosTether/frost-qore "$SRC/frost-qore"; fi
 (cd "$SRC/frost-qore" && cargo build -q --release --locked -p qoin-node -p icelynx -p frostweaver)
 install -m 755 "$SRC/frost-qore/target/release/"{qoin-node,icelynx,frostweaver} /usr/local/bin/
 

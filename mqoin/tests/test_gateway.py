@@ -30,7 +30,9 @@ ls.listening[owner] = time.time()                              # a heartbeat whi
 assert rpc(f'share {parent} {owner} 42').startswith('queued')
 for i in range(3): rpc(f'share {parent} {owner} {43 + i}')
 assert 'limit' in rpc(f'share {parent} {owner} 99')             # 4 shares per block per address
-assert 'not allowed' in rpc('template ' + owner)                # mining-round commands stay private
+assert 'not allowed' in rpc('template ' + owner)
+assert rpc(f'verify {parent} {owner} 5') == 'ERR no'                 # verify goes straight to the node
+assert any(c.startswith('verify ') for c in seen)                # mining-round commands stay private
 ls.listening[owner] = time.time() - 60                          # stopped listening
 assert 'not listening' in rpc(f'share {"aa" * 32} {owner} 7')
 # sealer payee: a listener with shares in the current block, never the operator
