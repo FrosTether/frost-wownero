@@ -3,6 +3,7 @@ import * as T from './tones.js';
 import * as M from './miner.js';
 import * as D from './drive.js';
 import * as V from './device.js';
+import { Trip, sigil } from './trip.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -17,6 +18,7 @@ const state = {
   started: 0,         // ctx time when the track started at offset 0
   playing: false,
   address: localStorage.getItem('mqoin.address') || null,
+  tone: Number(localStorage.getItem('mqoin.tone') ?? 6), // index into S.SOLFEGGIO; 6 is 741 Hz
   session: null,
   listened: 0,        // seconds counted locally (mirrors the server count)
   lastTick: 0,
@@ -87,8 +89,12 @@ function renderBlocks() {
     sub.className = 'card-sub';
     sub.textContent = `${b.hash.slice(0, 16)}…  ·  links in at ${p.intro.carrier} Hz, out at ${p.outro.carrier} Hz`;
     meta.append(title, sub);
-    li.append(btn, meta);
+    const sg = document.createElement('canvas');
+    sg.className = 'sigil';
+    sg.setAttribute('aria-hidden', 'true');
+    li.append(btn, sg, meta);
     list.append(li);
+    requestAnimationFrame(() => sigil(sg, b.hash));
   });
 }
 
@@ -185,6 +191,10 @@ $('bed').oninput = (e) => { if (state.upload && state.playing) bedVoice.setLevel
 
 // ---------- scope and clock ----------
 const scope = $('scope'), g = scope.getContext('2d');
+const trip = new Trip($('trip'));
+$('trip-on').onclick = () => { $('trip-box').hidden = false; trip.on = true; trip.fit(); };
+$('trip-off').onclick = () => { $('trip-box').hidden = true; trip.on = false; };
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && trip.on) $('trip-off').click(); });
 function frame() {
   requestAnimationFrame(frame);
   const w = scope.width, h = scope.height;
@@ -199,6 +209,10 @@ function frame() {
     $('ear-s').textContent = now.section;
   }
   if (!state.upload) $('time').textContent = `${fmt(Math.max(0, t))} / ${fmt(T.TRACK_SECONDS)}`;
+  if (trip.on) {
+    trip.frame(now, ctx ? ctx.currentTime : performance.now() / 1000, state.playing ? 1 : 0.35);
+    $('trip-label').textContent = now ? `${now.left} Hz · ${+now.right.toFixed(2)} Hz · ${now.beat} Hz beat` : 'Press play';
+  }
   // draw both ears as slowed-down sines and their beat envelope
   const phase = (ctx ? ctx.currentTime : performance.now() / 1000);
   const draw = (freq, color, y0) => {
@@ -321,7 +335,10 @@ function showWallet() {
   $('wallet-have').hidden = !have;
   if (have) {
     $('addr').textContent = state.address;
-    $('dl-addr').href = wavUrl('address', S.unhex(state.address));
+    $('addr-tone').textContent = `Made under ${S.SOLFEGGIO[state.tone]} Hz`;
+    $('dl-addr').href = wavUrl('address', addressBody());
+    sigil($('addr-sigil'), state.address);
+    showName(state.address);
   }
   $('keybox').hidden = !locked;
   $('device-box').hidden = !V.supported() || !secret;
@@ -334,40 +351,76 @@ function showWallet() {
   showReward();
   loadRewards();
 }
-function setAddress(a) {
+// The address's qoin.me name, if it registered one on the chain.
+async function showName(address) {
+  const el = $('addr-name');
+  el.hidden = true;
+  if (!state.server) return;
+  try {
+    const { name } = await api(`/api/name?address=${address}`);
+    if (name && address === state.address) { el.textContent = name; el.hidden = false; }
+  } catch { /* names are optional */ }
+}
+const addressBody = () => Uint8Array.from([state.tone, ...S.unhex(state.address)]);
+function setAddress(a, tone = state.tone) {
   state.address = a;
+  state.tone = tone;
   state.session = null;
-  if (a) localStorage.setItem('mqoin.address', a); else localStorage.removeItem('mqoin.address');
+  if (a) { localStorage.setItem('mqoin.address', a); localStorage.setItem('mqoin.tone', String(tone)); }
+  else { localStorage.removeItem('mqoin.address'); localStorage.removeItem('mqoin.tone'); }
   showWallet();
   if (a && state.playing) startListening();
 }
+function renderTones() {
+  const box = $('tones');
+  box.replaceChildren(...S.SOLFEGGIO.map((hz, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = `${hz} Hz`;
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(draft?.tone === i));
+    b.onclick = () => {
+      draft.tone = i;
+      renderTones();
+      lockReady();
+      audio();
+      const o = ctx.createOscillator(), gn = ctx.createGain();
+      o.frequency.value = hz; gn.gain.value = 0.12;
+      gn.gain.setTargetAtTime(0, ctx.currentTime + 0.6, 0.15);
+      o.connect(gn).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 1.5);
+    };
+    return b;
+  }));
+}
+const lockReady = () => { $('lock').disabled = !(draft && $('wrote').checked && draft.tone !== undefined); };
 $('make').onclick = () => {
-  draft = { seed: S.newSeed(), phrase: S.newPhrase() };
+  draft = { seed: S.newSeed(), phrase: S.newPhrase(), tone: undefined };
   $('phrase').textContent = draft.phrase;
   $('wrote').checked = false;
   $('lock').disabled = true;
+  renderTones();
   say('');
   showWallet();
 };
-$('wrote').onchange = (e) => { $('lock').disabled = !e.target.checked; };
+$('wrote').onchange = lockReady;
 $('lock').onclick = async () => {
   $('lock').disabled = true;
   say('Locking your key with your 25 words…');
   try {
-    const body = await S.lockSeed(draft.seed, draft.phrase);
+    const body = await S.lockSeed(draft.seed, draft.phrase, draft.tone);
     // read the sound back and unlock it before showing it, so a bad render can never cost a key
     const [L] = S.render('key', body);
     const back = await S.unlockSeed(S.decode('key', L), draft.phrase);
     if (S.hex(back) !== S.hex(draft.seed)) throw new Error('the key sound failed its own check');
     const { address } = S.walletFromSeed(draft.seed);
-    const phraseKept = draft.phrase;
+    const phraseKept = draft.phrase, toneKept = draft.tone;
     draft.seed.fill(0); back.fill(0);
     draft = null;
     $('phrase').textContent = '';
     locked = body;
     secret = { phrase: phraseKept, locked: body, address };
-    say('Your wallet is ready. Save the key sound or a song backup now.');
-    setAddress(address);
+    say(`Your wallet is ready, made under ${S.SOLFEGGIO[toneKept]} Hz. Save the key sound or a song backup now.`);
+    setAddress(address, toneKept);
   } catch (e) {
     say(e.message);
     $('lock').disabled = false;
@@ -412,7 +465,7 @@ $('unlock').onclick = async () => {
     $('unlock-phrase').value = '';
     $('unlock-box').hidden = true;
     say('Unlocked.');
-    setAddress(address);
+    setAddress(address, locked[0]);
   } catch (err) {
     say(err.message);
   } finally {
@@ -454,7 +507,7 @@ function playSound(kind, body, level) {
   src.connect(gain).connect(ctx.destination);
   src.start();
 }
-$('play-addr').onclick = () => playSound('address', S.unhex(state.address), 0.3);
+$('play-addr').onclick = () => playSound('address', addressBody(), 0.3);
 let forgetArmed = false;
 $('forget').onclick = () => {
   if (locked && !forgetArmed) {
@@ -499,7 +552,7 @@ async function openDevice() {
     locked = b.locked;
     secret = { phrase: b.phrase, locked: b.locked, address };
     say('Unlocked.');
-    setAddress(address);
+    setAddress(address, b.locked[0]);
   } catch (e) {
     say(e.name === 'NotAllowedError' ? 'The unlock prompt was closed.' : e.message);
   }
@@ -540,7 +593,7 @@ $('drive-restore').onclick = async () => {
     secret = { phrase: b.phrase, locked: b.locked, address };
     $('drive-restore-pw').value = '';
     say('Restored from Google Drive.');
-    setAddress(address);
+    setAddress(address, b.locked[0]);
   } catch (e) {
     say(e.message);
   } finally {

@@ -22,7 +22,7 @@ for (let i = 0; i < n; i++) {
   R[i] = 0.15 * s + 0.5 * kick + 0.05 * rnd();
 }
 const seed = S.newSeed(), phrase = S.newPhrase();
-const body = await S.lockSeed(seed, phrase);
+const body = await S.lockSeed(seed, phrase, 6);
 const song = S.songWithKey([L, R], body, rate);
 const wav = path.join(dir, 'song.wav');
 fs.writeFileSync(wav, S.toWav(song, rate));

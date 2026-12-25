@@ -1,6 +1,6 @@
 // Offline shell. API calls always go to the network.
-const CACHE = 'frosthum-v2';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'sine4.js', 'tones.js', 'miner.js', 'vendor/words.js', 'drive.js', 'device.js', 'config.js', 'vendor/pq.js', 'manifest.webmanifest', 'icon.svg'];
+const CACHE = 'frosthum-v3';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'sine4.js', 'tones.js', 'miner.js', 'vendor/words.js', 'drive.js', 'device.js', 'trip.js', 'config.js', 'vendor/pq.js', 'manifest.webmanifest', 'icon.svg'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))));
 self.addEventListener('fetch', (e) => {

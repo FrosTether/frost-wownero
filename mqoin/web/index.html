@@ -29,6 +29,7 @@
     </dl>
     <div class="controls">
       <button id="play" class="primary" disabled>Play</button>
+      <button id="trip-on">Trip mode</button>
       <label class="vol">Volume <input id="vol" type="range" min="0" max="1" step="0.01" value="0.25"></label>
       <span class="time" id="time">0:00 / 5:00</span>
     </div>
@@ -94,13 +95,22 @@
     <div id="phrase-box" class="warn" hidden>
       <p><strong>These 25 words are the only way to spend from your wallet.</strong> Write them down on paper, in order. Never type them into any other site, and never post them. They are shown once.</p>
       <p class="phrase" id="phrase"></p>
+      <p><strong>Pick the solfeggio your wallet is made under.</strong> It opens your wallet's sounds and is written into them. Your key's randomness still comes from this device.</p>
+      <div class="tones" id="tones" role="radiogroup" aria-label="Solfeggio tone"></div>
       <label class="tick"><input id="wrote" type="checkbox"> I wrote down all 25 words</label>
       <button id="lock" class="primary" disabled>Lock my wallet</button>
     </div>
 
     <div id="wallet-have" hidden>
-      <p class="addr-label">Address</p>
-      <p class="addr" id="addr"></p>
+      <div class="addr-row">
+        <canvas id="addr-sigil" class="sigil" width="72" height="72" aria-hidden="true"></canvas>
+        <div>
+          <p class="addr-name" id="addr-name" hidden></p>
+          <p class="addr-label" id="addr-tone"></p>
+          <p class="addr-label">Address</p>
+          <p class="addr" id="addr"></p>
+        </div>
+      </div>
       <div class="row">
         <button id="play-addr">Hear my address</button>
         <a id="dl-addr" class="btn" download="mqoin-address.wav">Save address sound</a>
@@ -133,6 +143,12 @@
     <p class="sub small">The address sound is safe to share: it only says where to send coins. This page never uploads your key or your words.</p>
   </section>
 </main>
+
+<div id="trip-box" class="trip-box" hidden>
+  <canvas id="trip" aria-label="Kaleidoscope of the two ears"></canvas>
+  <p class="trip-label" id="trip-label"></p>
+  <button id="trip-off" class="trip-close">Close</button>
+</div>
 
 <footer>FrostHum runs mQoin on the FrostQore test chain. Test coins have no value. <span id="srv"></span></footer>
 <script type="module" src="app.js"></script>

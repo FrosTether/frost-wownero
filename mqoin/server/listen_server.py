@@ -101,6 +101,26 @@ def blocks(n):
     return got
 
 
+# ---------- qoin.me names ----------
+_names = {}
+def qoin_me_name(address):
+    """The name.qoin.me this address registered on the chain, or None. Cached for a minute."""
+    if not NODE:
+        return None
+    hit = _names.get(address)
+    if hit and time.time() - hit[1] < 60:
+        return hit[0]
+    try:
+        with socket.create_connection(('127.0.0.1', int(NODE)), timeout=10) as s:
+            qdev_send(s, 'handle ' + address)
+            reply = qdev_read(s)
+        name = reply if reply.endswith('.qoin.me') else None
+    except Exception:
+        name = None
+    _names[address] = (name, time.time())
+    return name
+
+
 # ---------- reward ledger ----------
 def ledger():
     f = DATA / 'rewards.jsonl'
@@ -200,7 +220,7 @@ def mine_round(address):
 import socket, socketserver, struct
 LISTEN_FRESH = 30            # a listener counts as listening for 30 s after a heartbeat
 SHARES_PER_BLOCK = 4         # per address and parent, so no one fills the 32-share set alone
-GATE_READS = {'status', 'share-job', 'verify-job', 'get', 'tape', 'balance', 'coins', 'reveal'}
+GATE_READS = {'status', 'share-job', 'verify-job', 'get', 'tape', 'balance', 'coins', 'reveal', 'resolve', 'handle'}
 listening = {}               # address -> time of the last heartbeat while playing
 gate_counts = {}             # (address, parent) -> shares passed
 
@@ -360,6 +380,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == '/api/blocks':
             n = max(1, min(48, int(parse_qs(url.query).get('n', ['12'])[0])))
             return self.send(200, {'blocks': blocks(n)})
+        if url.path == '/api/name':
+            a = parse_qs(url.query).get('address', [''])[0].lower()
+            if not HEX64.match(a):
+                return self.err(400, 'That is not a FrostQore address.')
+            return self.send(200, {'name': qoin_me_name(a)})
         if url.path == '/api/rewards':
             a = parse_qs(url.query).get('address', [''])[0]
             if not HEX64.match(a):

@@ -1,4 +1,4 @@
-// SINE4 v2: a wallet that is four seconds of sine tones.
+// SINE4 v3: a wallet that is four seconds of sine tones.
 //
 // Key: a 32-byte ML-DSA-87 seed (FIPS 204, NIST level 5, the strongest ML-DSA
 // set) from the operating system's random generator. The key sound never
@@ -7,8 +7,11 @@
 // with Argon2id. A stolen, overheard or published key sound cannot be spent
 // without the phrase, and the phrase itself carries 264 random bits.
 //
+// Every wallet is made under a solfeggio its owner picks. That tone opens the
+// wallet's sounds and is recorded in them; it never adds or replaces randomness.
+//
 // Layout at 48 kHz, stereo, 16-bit (192,000 frames, 4.000 s):
-//   0.00-0.25 s  preamble tone (741 Hz for a locked key, 528 Hz for an address)
+//   0.00-0.25 s  the wallet's solfeggio tone
 //   0.30 s on    slots of 90 ms: 70 ms of three tones, then 20 ms of silence
 // Each slot carries three nibbles n, one per band, at 1000+100n, 3000+100n and
 // 5000+100n Hz. The bytes end with SHA3-256(domain || bytes)[0..4]. The right
@@ -22,10 +25,14 @@ export const SECONDS = 4;
 export const FRAMES = RATE * SECONDS;
 export const BEAT_HZ = 40;
 export const SUITE = 0x0104; // ML-DSA-87 in the FrostQore suite numbering (0x0101 is ML-DSA-65)
+// The solfeggio a wallet was made under. Its tone opens the wallet's sounds,
+// and its index is the first byte of every wallet sound.
+export const SOLFEGGIO = [174, 285, 396, 417, 528, 639, 741, 852, 963];
 export const KINDS = {
-  key: { preamble: 741, domain: 'MQOIN_SINE4_KEY_V2', bytes: 52 },     // salt 16, locked seed 32, phrase check 4
-  address: { preamble: 528, domain: 'MQOIN_SINE4_ADDR_V2', bytes: 32 },
+  key: { domain: 'MQOIN_SINE4_KEY_V3', bytes: 53 },     // tone 1, salt 16, locked seed 32, phrase check 4
+  address: { domain: 'MQOIN_SINE4_ADDR_V3', bytes: 33 }, // tone 1, address 32
 };
+export const toneOf = (body) => SOLFEGGIO[body[0]];
 export const ARGON = { t: 3, m: 65536, p: 1, dkLen: 64 }; // the same cost FrostQore wallets use
 const SLOT = 0.09, TONE = 0.07, RAMP = 0.005, PRE_END = 0.25, DATA_START = 0.3;
 const BANDS = [1000, 3000, 5000], STEP = 100, AMP = 0.27;
@@ -83,18 +90,19 @@ export function normalizePhrase(text) {
 async function stretch(phrase, salt) {
   return argon2idAsync(enc.encode(normalizePhrase(phrase)), salt, ARGON);
 }
-// Returns the 52 bytes a key sound carries.
-export async function lockSeed(seed, phrase) {
-  const salt = random(16), k = await stretch(phrase, salt);
+// Returns the 53 bytes a key sound carries. tone is an index into SOLFEGGIO.
+export async function lockSeed(seed, phrase, tone) {
+  if (!(tone >= 0 && tone < SOLFEGGIO.length)) throw new Error('pick a solfeggio tone for this wallet');
+  const salt = random(16), k = await stretch(phrase, salt), t = Uint8Array.of(tone);
   const locked = seed.map((b, i) => b ^ k[i]);
-  const tag = sha3_256(concat(k.slice(32), salt, locked)).slice(0, 4);
+  const tag = sha3_256(concat(k.slice(32), t, salt, locked)).slice(0, 4);
   k.fill(0);
-  return concat(salt, locked, tag);
+  return concat(t, salt, locked, tag);
 }
 export async function unlockSeed(body, phrase) {
-  const salt = body.slice(0, 16), locked = body.slice(16, 48), k = await stretch(phrase, salt);
-  const tag = sha3_256(concat(k.slice(32), salt, locked)).slice(0, 4);
-  if (!tag.every((v, i) => v === body[48 + i])) { k.fill(0); throw new Error('that phrase does not unlock this wallet'); }
+  const t = body.slice(0, 1), salt = body.slice(1, 17), locked = body.slice(17, 49), k = await stretch(phrase, salt);
+  const tag = sha3_256(concat(k.slice(32), t, salt, locked)).slice(0, 4);
+  if (!tag.every((v, i) => v === body[49 + i])) { k.fill(0); throw new Error('that phrase does not unlock this wallet'); }
   const seed = locked.map((b, i) => b ^ k[i]);
   k.fill(0);
   return seed;
@@ -107,6 +115,7 @@ const slotCount = (kind) => Math.ceil(((KINDS[kind].bytes + 4) * 2) / 3);
 // Returns [left, right] Float32Arrays, four seconds long.
 export function render(kind, body, rate = RATE) {
   if (body.length !== KINDS[kind].bytes) throw new Error(`a ${kind} sound carries ${KINDS[kind].bytes} bytes`);
+  if (!(body[0] < SOLFEGGIO.length)) throw new Error('unknown solfeggio tone');
   const ns = nibbles(concat(body, check(kind, body)));
   const n = Math.round(rate * SECONDS);
   const L = new Float32Array(n), R = new Float32Array(n);
@@ -120,7 +129,7 @@ export function render(kind, body, rate = RATE) {
       R[s0 + i] = AMP * env * r;
     }
   };
-  tone(0, PRE_END, [KINDS[kind].preamble]);
+  tone(0, PRE_END, [toneOf(body)]);
   for (let k = 0; k < slotCount(kind); k++) {
     const freqs = BANDS.map((base, j) => base + STEP * (ns[3 * k + j] ?? 0));
     tone(DATA_START + k * SLOT, TONE, freqs);
@@ -150,7 +159,7 @@ function decodeAt(kind, x, o, rate) {
   const bytes = new Uint8Array(want / 2);
   for (let i = 0; i < bytes.length; i++) bytes[i] = (ns[2 * i] << 4) | ns[2 * i + 1];
   const body = bytes.slice(0, -4), sum = check(kind, body);
-  return sum.every((v, i) => v === bytes[bytes.length - 4 + i]) ? body : null;
+  return sum.every((v, i) => v === bytes[bytes.length - 4 + i]) && body[0] < SOLFEGGIO.length ? body : null;
 }
 
 // x: mono or left-channel samples, any length. Finds the wallet anywhere in a
@@ -162,12 +171,15 @@ export function decode(kind, x, rate = RATE) {
   // energy prefix sums, so the preamble score ignores loud music
   const sq = new Float64Array(x.length + 1);
   for (let i = 0; i < x.length; i++) sq[i + 1] = sq[i] + x[i] * x[i];
-  const pre = KINDS[kind].preamble, a0 = Math.round(0.03 * rate), a1 = Math.round(0.22 * rate);
+  // the opening tone is the wallet's own solfeggio, so look for any of the nine
+  const a0 = Math.round(0.03 * rate), a1 = Math.round(0.22 * rate);
   const step = Math.round(0.01 * rate), scores = [];
   for (let o = 0; o + a1 <= x.length; o += step) {
     const e = sq[o + a1] - sq[o + a0];
     if (e <= 1e-9) continue;
-    scores.push([power(x, o + a0, o + a1, pre, rate) / (e * (a1 - a0)), o]);
+    let best = 0;
+    for (const f of SOLFEGGIO) best = Math.max(best, power(x, o + a0, o + a1, f, rate));
+    scores.push([best / (e * (a1 - a0)), o]);
   }
   scores.sort((p, q) => q[0] - p[0]);
   const ms = Math.round(0.001 * rate);

@@ -18,8 +18,9 @@ test('25-word phrases: generated ones pass, typos and short ones fail', () => {
 
 test('locked key sound round trip, and the wrong phrase is refused', async () => {
   const seed = S.newSeed(), phrase = S.newPhrase();
-  const body = await S.lockSeed(seed, phrase);
-  assert.notDeepEqual(body.slice(16, 48), seed);            // the seed is never in the sound
+  const body = await S.lockSeed(seed, phrase, 2);
+  assert.equal(S.toneOf(body), 396);
+  assert.notDeepEqual(body.slice(17, 49), seed);            // the seed is never in the sound
   const { samples, rate } = S.fromWav(S.toWav(S.render('key', body)));
   assert.equal(samples.length / rate, 4);
   const back = S.decode('key', samples, rate);
@@ -29,15 +30,22 @@ test('locked key sound round trip, and the wrong phrase is refused', async () =>
 
 test('address sound, extra silence and 44.1 kHz', () => {
   const w = S.walletFromSeed(S.newSeed());
-  const [L] = S.render('address', S.unhex(w.address), 44100);
+  const [L] = S.render('address', Uint8Array.from([8, ...S.unhex(w.address)]), 44100);
   const padded = new Float32Array(L.length + 30000);
   padded.set(L, 12345);
-  assert.equal(S.hex(S.decode('address', padded, 44100)), w.address);
+  const got = S.decode('address', padded, 44100);
+  assert.equal(S.hex(got.slice(1)), w.address);
+  assert.equal(S.toneOf(got), 963);
   assert.throws(() => S.decode('key', padded, 44100));
 });
 
+test('every wallet needs a picked solfeggio', async () => {
+  await assert.rejects(S.lockSeed(S.newSeed(), S.newPhrase()), /pick a solfeggio/);
+  await assert.rejects(S.lockSeed(S.newSeed(), S.newPhrase(), 9), /pick a solfeggio/);
+});
+
 test('a damaged recording is rejected, not misread', () => {
-  const [L] = S.render('address', S.newSeed());
+  const [L] = S.render('address', Uint8Array.from([0, ...S.newSeed()]));
   for (let i = 14400 + 4320 * 5; i < 14400 + 4320 * 7; i++) L[i] = 0.5 * Math.sin(i * 0.37);
   assert.throws(() => S.decode('address', L), /no mQoin/);
 });

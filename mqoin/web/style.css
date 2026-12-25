@@ -44,3 +44,13 @@ textarea{width:100%;font:15px/1.5 ui-monospace,monospace;background:#0a1018;colo
 input[type=password]{font:16px system-ui,sans-serif;background:#0a1018;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;flex:1;min-width:12em}
 .drive{margin-top:12px}
 .addr-inline{font:600 14px ui-monospace,monospace;color:var(--cyan)}
+.trip-box{position:fixed;inset:0;z-index:10;background:#03040c}
+.trip-box canvas{width:100%;height:100%;display:block}
+.trip-label{position:absolute;left:16px;bottom:calc(16px + env(safe-area-inset-bottom));margin:0;color:#cfd8ff;font:600 14px ui-monospace,monospace;opacity:.85}
+.trip-close{position:absolute;right:16px;top:calc(16px + env(safe-area-inset-top))}
+.sigil{width:72px;height:72px;flex:none;border-radius:12px;background:#03040c}
+.card .sigil{width:44px;height:44px;border-radius:8px}
+.addr-row{display:flex;gap:12px;align-items:flex-start}
+.addr-name{margin:0 0 4px;font:700 17px system-ui,sans-serif;color:var(--cyan)}
+.tones{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.tones button[aria-checked=true]{background:var(--violet);color:#120a1f;border-color:var(--violet)}

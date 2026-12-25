@@ -1,6 +1,6 @@
-//! sinewallet: FrostQoin wallets that are four seconds of sine tones (SINE4 v2).
+//! sinewallet: FrostQoin wallets that are four seconds of sine tones (SINE4 v3).
 //!
-//!   sinewallet new KEY.wav                 make a key, lock it with a new 25-word phrase, save the sound
+//!   sinewallet new HZ KEY.wav              make a key under the solfeggio HZ (174..963), lock it with a new 25-word phrase
 //!   sinewallet address KEY.wav             print the address (asks for the phrase)
 //!   sinewallet public KEY.wav ADDR.wav     write the shareable address sound (asks for the phrase)
 //!   sinewallet read-address SOUND.wav      print the address an address sound carries
@@ -30,12 +30,13 @@ const BANDS: [f64; 3] = [1000.0, 3000.0, 5000.0];
 const SUITE: u16 = 0x0104;
 const WORDS_JS: &str = include_str!("../../../web/vendor/words.js");
 
+const SOLFEGGIO: [f64; 9] = [174.0, 285.0, 396.0, 417.0, 528.0, 639.0, 741.0, 852.0, 963.0];
+
 #[derive(Clone, Copy)]
 enum Kind { Key, Address }
 impl Kind {
-    fn preamble(self) -> f64 { match self { Kind::Key => 741.0, Kind::Address => 528.0 } }
-    fn domain(self) -> &'static [u8] { match self { Kind::Key => b"MQOIN_SINE4_KEY_V2", Kind::Address => b"MQOIN_SINE4_ADDR_V2" } }
-    fn bytes(self) -> usize { match self { Kind::Key => 52, Kind::Address => 32 } }
+    fn domain(self) -> &'static [u8] { match self { Kind::Key => b"MQOIN_SINE4_KEY_V3", Kind::Address => b"MQOIN_SINE4_ADDR_V3" } }
+    fn bytes(self) -> usize { match self { Kind::Key => 53, Kind::Address => 33 } }
     fn slots(self) -> usize { ((self.bytes() + 4) * 2).div_ceil(3) }
 }
 
@@ -79,21 +80,23 @@ fn stretch(phrase: &str, salt: &[u8]) -> R<Zeroizing<[u8; 64]>> {
         .hash_password_into(normalize(phrase)?.as_bytes(), salt, &mut *k).map_err(|_| "KDF")?;
     Ok(k)
 }
-fn lock_seed(seed: &[u8; 32], phrase: &str) -> R<[u8; 52]> {
+fn lock_seed(seed: &[u8; 32], phrase: &str, tone: u8) -> R<[u8; 53]> {
+    if tone as usize >= SOLFEGGIO.len() { return Err("pick a solfeggio tone".into()); }
     let mut salt = [0u8; 16];
     OsRng.fill_bytes(&mut salt);
     let k = stretch(phrase, &salt)?;
     let locked: Vec<u8> = seed.iter().zip(k.iter()).map(|(a, b)| a ^ b).collect();
-    let tag = sha3(&[&k[32..], &salt, &locked]);
-    let mut out = [0u8; 52];
-    out[..16].copy_from_slice(&salt); out[16..48].copy_from_slice(&locked); out[48..].copy_from_slice(&tag[..4]);
+    let tag = sha3(&[&k[32..], &[tone], &salt, &locked]);
+    let mut out = [0u8; 53];
+    out[0] = tone;
+    out[1..17].copy_from_slice(&salt); out[17..49].copy_from_slice(&locked); out[49..].copy_from_slice(&tag[..4]);
     Ok(out)
 }
 fn unlock_seed(body: &[u8], phrase: &str) -> R<Zeroizing<[u8; 32]>> {
-    let k = stretch(phrase, &body[..16])?;
-    if sha3(&[&k[32..], &body[..16], &body[16..48]])[..4] != body[48..52] { return Err("that phrase does not unlock this wallet".into()); }
+    let k = stretch(phrase, &body[1..17])?;
+    if sha3(&[&k[32..], &body[..1], &body[1..17], &body[17..49]])[..4] != body[49..53] { return Err("that phrase does not unlock this wallet".into()); }
     let mut seed = Zeroizing::new([0u8; 32]);
-    for i in 0..32 { seed[i] = body[16 + i] ^ k[i]; }
+    for i in 0..32 { seed[i] = body[17 + i] ^ k[i]; }
     Ok(seed)
 }
 
@@ -112,7 +115,7 @@ fn render(kind: Kind, body: &[u8], rate: u32) -> (Vec<f64>, Vec<f64>) {
             r[s0 + i] = AMP * env * b;
         }
     };
-    tone(0.0, PRE_END, &[kind.preamble()]);
+    tone(0.0, PRE_END, &[SOLFEGGIO[body[0] as usize]]);
     let all: Vec<u8> = body.iter().copied().chain(check(kind, body)).collect();
     let ns: Vec<u8> = all.iter().flat_map(|b| [b >> 4, b & 15]).collect();
     for k in 0..kind.slots() {
@@ -143,7 +146,7 @@ fn decode_at(kind: Kind, x: &[f64], o: usize, rate: f64) -> Option<Vec<u8>> {
     let len = kind.bytes() + 4;
     let bytes: Vec<u8> = (0..len).map(|i| (ns[2 * i] << 4) | ns[2 * i + 1]).collect();
     let body = bytes[..kind.bytes()].to_vec();
-    (check(kind, &body) == bytes[kind.bytes()..]).then_some(body)
+    (check(kind, &body) == bytes[kind.bytes()..] && (body[0] as usize) < SOLFEGGIO.len()).then_some(body)
 }
 
 fn decode(kind: Kind, x: &[f64], rate: u32) -> R<Vec<u8>> {
@@ -157,7 +160,10 @@ fn decode(kind: Kind, x: &[f64], rate: u32) -> R<Vec<u8>> {
     let mut o = 0;
     while o + a1 <= x.len() {
         let e = sq[o + a1] - sq[o + a0];
-        if e > 1e-9 { scores.push((power(x, o + a0, o + a1, kind.preamble(), rate) / (e * (a1 - a0) as f64), o)); }
+        if e > 1e-9 {
+            let best = SOLFEGGIO.iter().map(|&f| power(x, o + a0, o + a1, f, rate)).fold(0.0, f64::max);
+            scores.push((best / (e * (a1 - a0) as f64), o));
+        }
         o += step;
     }
     scores.sort_by(|p, q| q.0.total_cmp(&p.0));
@@ -263,11 +269,13 @@ fn unlock(path: &Path) -> R<Zeroizing<[u8; 32]>> {
 fn run(args: &[String]) -> R<()> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
-        ["new", out] => {
+        ["new", hz, out] => {
+            let tone = SOLFEGGIO.iter().position(|f| f.to_string() == *hz)
+                .ok_or("pick one of the solfeggio tones: 174 285 396 417 528 639 741 852 963")? as u8;
             let mut seed = Zeroizing::new([0u8; 32]);
             OsRng.fill_bytes(&mut *seed);
             let p = new_phrase();
-            let body = lock_seed(&seed, &p)?;
+            let body = lock_seed(&seed, &p, tone)?;
             let sound = render(Kind::Key, &body, RATE);
             let left: Vec<f64> = sound.0.iter().map(|v| (v * 32767.0).round().clamp(-32767.0, 32767.0) / 32768.0).collect();
             if *unlock_seed(&decode(Kind::Key, &left, RATE)?, &p)? != *seed { return Err("the key sound failed its own check".into()); }
@@ -275,13 +283,21 @@ fn run(args: &[String]) -> R<()> {
             eprintln!("Wrote {out}. Your 25-word phrase (write it down, keep it private, it is shown once):\n\n  {}\n", p.as_str());
             println!("{}", hex::encode(address(&seed)));
         }
-        ["address", key] => println!("{}", hex::encode(address(&*unlock(Path::new(key))?))),
+        ["address", key] => {
+            let tone = read_sound(Path::new(key), Kind::Key)?[0] as usize;
+            println!("{} made under {} Hz", hex::encode(address(&*unlock(Path::new(key))?)), SOLFEGGIO[tone]);
+        }
         ["public", key, out] => {
+            let tone = read_sound(Path::new(key), Kind::Key)?[0];
             let a = address(&*unlock(Path::new(key))?);
-            write_wav(Path::new(out), &render(Kind::Address, &a, RATE))?;
+            let body: Vec<u8> = std::iter::once(tone).chain(a).collect();
+            write_wav(Path::new(out), &render(Kind::Address, &body, RATE))?;
             println!("{}", hex::encode(a));
         }
-        ["read-address", path] => println!("{}", hex::encode(read_sound(Path::new(path), Kind::Address)?)),
+        ["read-address", path] => {
+            let body = read_sound(Path::new(path), Kind::Address)?;
+            println!("{} made under {} Hz", hex::encode(&body[1..]), SOLFEGGIO[body[0] as usize]);
+        }
         ["song", song, key, out] => {
             let body = read_sound(Path::new(key), Kind::Key)?;
             let (l, r, rate) = read_wav_stereo(Path::new(song))?;
@@ -316,7 +332,8 @@ mod tests {
         let seed = [0xA5u8; 32];
         let p = new_phrase();
         assert_eq!(p.split(' ').count(), 25);
-        let body = lock_seed(&seed, &p).unwrap();
+        let body = lock_seed(&seed, &p, 6).unwrap();
+        assert!(lock_seed(&seed, &p, 9).is_err());
         let (l, _) = render(Kind::Key, &body, RATE);
         let mut song = vec![0.0; 777_777];
         song.extend(&l);

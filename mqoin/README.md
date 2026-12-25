@@ -7,12 +7,13 @@ Everything here runs on the zero-value FrostQore test chain. Test coins have no 
 | Part | What it does | Where |
 | --- | --- | --- |
 | Listener app | Plays every block as a 5-minute stereo track. The block hash picks a solfeggio tone and a binaural beat; the screen shows the left ear, the right ear and the difference between them. A block's last 4 seconds are the next block's first 4 (the tangle, 40 Hz beat). | `web/` |
-| 4-second wallet | Your wallet is a 4-second sine that holds a 256-bit random ML-DSA-87 seed, locked with a 25-word phrase the app makes (like Monero's 25 words). A second, shareable 4-second sound carries only your address. | `web/sine4.js`, `tools/sinewallet` |
+| 4-second wallet | You pick the solfeggio your wallet is made under; it opens the wallet's sounds. Your wallet is a 4-second sine that holds a 256-bit random ML-DSA-87 seed, locked with a 25-word phrase the app makes (like Monero's 25 words). A second, shareable 4-second sound carries only your address. | `web/sine4.js`, `tools/sinewallet` |
 | Song backup | Adds the locked key sound to the end of any song. Post it anywhere; restore from a download of it plus the 25 words. Survives MP3, AAC and Opus. | `web/app.js`, `sinewallet song` |
 | Keep on this phone | Locks the wallet behind the fingerprint, face or screen lock with a passkey (WebAuthn PRF). No password; the 25 words are the way back on a new device. | `web/device.js` |
 | Google Drive backup | Optional. Saves the 25 words and locked key to the user's own hidden Drive app folder, sealed with a backup password. Needs an OAuth client ID in `web/config.js`. | `web/drive.js` |
 | Listening rewards | 5 minutes of listening earns π FQN (3.14159265). | `server/listen_server.py` |
 | Listen to mine | A gateway in front of the FrostQore node passes a phone's RandomX shares only while that address is playing music in FrostHum. Each 5-minute block pays 80% across the listeners' shares of the last 12 blocks and 20% to the verifier nodes that rebuilt the previous block's sine (FrostQore branch frosthum/verifier-reward). Running the node earns nothing, and with no one listening no block is sealed. | `server/listen_server.py`, `deploy/first-listen-node.sh` |
+| Trip mode and sigils | A full-screen kaleidoscope drawn from the two ears of the playing block, turning at the binaural beat, and a rosette sigil for every block and wallet. qoin.me names show beside addresses that registered one. | `web/trip.js` |
 | FrostWeaver miner view | Shows a real FrostWeaver round as it runs: noise while Part A writes the wave, resolving while Part B searches with RandomX. The accepted block's own sound plays as your reward. Nothing is shown without a real round. | `web/miner.js`, `/api/miner` |
 | Irrational emission | Proposed block reward: 31.337 FQN at block 0, then 31.337 × e^(−n/859,973), halving every 5 years 8 months, with a tail of 1/φ = 0.61803398 FQN. | `docs/EMISSION.md`, `tools/emission.py` |
 
