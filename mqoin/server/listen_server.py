@@ -25,6 +25,10 @@ Settings (environment):
                                 A share is passed to the node only while its payout address is
                                 listening in FrostHum, so coins are minted only by listening.
   MQOIN_GATE_HOST               address the gateway listens on (default 0.0.0.0)
+  MQOIN_SEALER=1                seal blocks on this node, paying the sealer's 20% to a listener
+                                who mined in the current block (picked at random, weighted by
+                                their shares). No one is paid for running the node, and with
+                                no one listening no blocks are sealed, so nothing is minted.
   MQOIN_MINER=1                 let this machine's own browser start real FrostWeaver rounds
                                 (only from 127.0.0.1; one round at a time; needs MQOIN_NODE_PORT)
 This is test software. Test coins have no value. Keep the node RPC on loopback.
@@ -189,8 +193,9 @@ def mine_round(address):
 # length, then one command; one request per connection. The node's own public
 # port stays closed. This gateway passes read commands through and passes a
 # share only while its owner is listening. The node's consensus then splits
-# each block: 80% across the shares of the last 12 blocks, 20% to the sealer,
-# so the more people listen and mine, the less each one earns per block.
+# each block: 80% across the shares of the last 12 blocks and 20% to the
+# sealer, and the sealer pays its 20% to a listener (see sealer_loop), so the
+# more people listen and mine, the less each one earns per block.
 import socket, socketserver, struct
 LISTEN_FRESH = 30            # a listener counts as listening for 30 s after a heartbeat
 SHARES_PER_BLOCK = 4         # per address and parent, so no one fills the 32-share set alone
@@ -250,6 +255,49 @@ def gate(cmd, now=None):
         return reply
     return 'ERR not allowed through the listen gateway'
 
+SEALER_ON = bool(NODE) and os.environ.get('MQOIN_SEALER') == '1'
+sealer = {'rounds': 0, 'last_to': None, 'waiting': False, 'error': None}
+
+def pick_sealer_payee():
+    """A listener who has a share in the current block, weighted by shares; else anyone listening now."""
+    try:
+        parent = node_rpc('share-job').split()[0].lower()
+    except Exception:
+        parent = None
+    now = time.time()
+    with lock:
+        weights = [(o, n) for (o, p), n in gate_counts.items() if p == parent and n > 0]
+        if not weights:
+            weights = [(o, 1) for o, t in listening.items() if now - t <= LISTEN_FRESH]
+    if not weights:
+        return None
+    total = sum(n for _, n in weights)
+    r = secrets.randbelow(total)
+    for owner, n in weights:
+        if r < n:
+            return owner
+        r -= n
+
+def sealer_loop():
+    while True:
+        payee = pick_sealer_payee()
+        with lock:
+            sealer['waiting'] = payee is None
+        if payee is None:
+            time.sleep(10)          # nobody listening: nothing is mined
+            continue
+        try:
+            with node_job:
+                run('frostweaver', NODE, payee, 1, timeout=1200)
+            with lock:
+                sealer.update(rounds=sealer['rounds'] + 1, last_to=payee, error=None)
+                _cache['at'] = 0
+        except Exception as e:
+            with lock:
+                sealer['error'] = str(e)[:160]
+            time.sleep(15)
+
+
 class GateHandler(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(20)
@@ -297,7 +345,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == '/api/config':
             return self.send(200, {'reward': REWARD, 'listen_seconds': LISTEN_SECONDS, 'mode': MODE, 'miner': MINER_ON,
-                                   'gateway': GATE_PORT,
+                                   'gateway': GATE_PORT, 'sealer': SEALER_ON,
                                    'network': 'FrostQore test chain' if NODE else 'test chain'})
         if url.path == '/api/miner':
             with lock:
@@ -397,6 +445,9 @@ def main():
             if e.get('status') in ('queued', 'mining'):
                 payouts.put(e)
         threading.Thread(target=payout_worker, daemon=True).start()
+    if SEALER_ON:
+        threading.Thread(target=sealer_loop, daemon=True).start()
+        print('sealer on: the 20% goes to a listener each block', flush=True)
     if GATE_PORT:
         g = GateServer((os.environ.get('MQOIN_GATE_HOST', '0.0.0.0'), GATE_PORT), GateHandler)
         threading.Thread(target=g.serve_forever, daemon=True).start()

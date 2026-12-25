@@ -7,7 +7,7 @@ class FakeNode(socketserver.BaseRequestHandler):
     def handle(self):
         h = self.request.recv(8); n = struct.unpack('>I', h[4:])[0]
         cmd = self.request.recv(n).decode(); seen.append(cmd)
-        out = ('OM-REHEARSAL ' + 'ab' * 32 + ' 7') if cmd == 'status' else ('queued for next template on this parent' if cmd.startswith('share') else 'ERR no')
+        out = ('OM-REHEARSAL ' + 'ab' * 32 + ' 7') if cmd == 'status' else ('ab' * 32 + ' 7 1000') if cmd == 'share-job' else ('queued for next template on this parent' if cmd.startswith('share') else 'ERR no')
         d = out.encode(); self.request.sendall(b'QDEV' + struct.pack('>I', len(d)) + d)
 node = socketserver.ThreadingTCPServer(('127.0.0.1', 0), FakeNode)
 threading.Thread(target=node.serve_forever, daemon=True).start()
@@ -33,4 +33,12 @@ assert 'limit' in rpc(f'share {parent} {owner} 99')             # 4 shares per b
 assert 'not allowed' in rpc('template ' + owner)                # mining-round commands stay private
 ls.listening[owner] = time.time() - 60                          # stopped listening
 assert 'not listening' in rpc(f'share {"aa" * 32} {owner} 7')
+# sealer payee: a listener with shares in the current block, never the operator
+ls.gate_counts.clear(); ls.listening.clear()
+assert ls.pick_sealer_payee() is None                           # nobody listening: no block
+other = '12' * 32
+ls.listening[other] = time.time()
+assert ls.pick_sealer_payee() == other                          # anyone listening when no shares yet
+ls.gate_counts[(owner, 'ab' * 32)] = 3                          # fake node's share-job parent is ab..ab
+assert ls.pick_sealer_payee() == owner                          # whoever mined in this block
 print('PASS listen gateway: reads pass, shares only while listening, 4 per block, private commands refused')

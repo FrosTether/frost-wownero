@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# The first FrostHum listen node: a zero-value FrostQore OM-REHEARSAL node, a
-# block sealer, and the FrostHum app with its listen-to-mine gateway.
+# The first FrostHum listen node: a zero-value FrostQore OM-REHEARSAL node and
+# the FrostHum app with its listen-to-mine gateway and block sealer.
 #
 # On a fresh Ubuntu or Debian server, as root, from a checkout of this branch:
-#   sudo bash mqoin/deploy/first-listen-node.sh OPERATOR_ADDRESS
+#   sudo bash mqoin/deploy/first-listen-node.sh
 #
-# OPERATOR_ADDRESS is the 64-hex address that receives the sealer's 20% of
-# each block. Listeners earn the other 80%, split across everyone whose
-# shares landed in the last 12 blocks, and a share only gets through while
-# its address is listening in FrostHum.
+# Every block goes to the people listening. 80% is split across the shares of
+# the last 12 blocks, and the sealer's 20% goes to one listener who mined in
+# that block, picked at random by shares. Running the node earns nothing. A
+# share only gets through while its address is listening in FrostHum, and
+# with no one listening no block is sealed.
 #
 # Afterwards:
 #   app and API  http://SERVER:8314       (put HTTPS in front for passkeys and Drive)
@@ -16,8 +17,6 @@
 # The node's own RPC stays on 127.0.0.1. Test coins have no value.
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
-OP=${1:-}
-[[ $OP =~ ^[0-9a-f]{64}$ ]] || { echo "usage: sudo bash $0 OPERATOR_ADDRESS (64 hex characters)" >&2; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)          # the mqoin folder of this checkout
 SRC=/opt/src
 NODE_PORT=35540 GATE_PORT=47110 WEB_PORT=8314
@@ -58,33 +57,15 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 EOF
-cat > /etc/systemd/system/frosthum-sealer.service <<EOF
-[Unit]
-Description=FrostHum block sealer (FrostWeaver rounds, 20% to the operator)
-After=frosthum-node.service
-Requires=frosthum-node.service
-[Service]
-DynamicUser=yes
-ExecStart=/usr/local/bin/frostweaver $NODE_PORT $OP 512
-Nice=10
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-Restart=always
-RestartSec=5
-[Install]
-WantedBy=multi-user.target
-EOF
 cat > /etc/systemd/system/frosthum-listen.service <<EOF
 [Unit]
-Description=FrostHum app, listening rewards and listen-to-mine gateway
+Description=FrostHum app, listen-to-mine gateway and block sealer
 After=frosthum-node.service
 [Service]
 DynamicUser=yes
 StateDirectory=frosthum-listen
 Environment=MQOIN_DATA=/var/lib/frosthum-listen MQOIN_HOST=0.0.0.0 MQOIN_PORT=$WEB_PORT
-Environment=MQOIN_NODE_PORT=$NODE_PORT MQOIN_GATE_PORT=$GATE_PORT MQOIN_GATE_HOST=0.0.0.0
+Environment=MQOIN_NODE_PORT=$NODE_PORT MQOIN_GATE_PORT=$GATE_PORT MQOIN_GATE_HOST=0.0.0.0 MQOIN_SEALER=1
 ExecStart=/usr/bin/python3 /opt/frosthum/server/listen_server.py
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -95,7 +76,10 @@ Restart=on-failure
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now frosthum-node frosthum-sealer frosthum-listen
+systemctl disable --now frosthum-sealer 2>/dev/null || true
+rm -f /etc/systemd/system/frosthum-sealer.service
+systemctl daemon-reload
+systemctl enable --now frosthum-node frosthum-listen
 
 echo "== check"
 for _ in $(seq 1 30); do icelynx $NODE_PORT >/dev/null 2>&1 && break; sleep 1; done
