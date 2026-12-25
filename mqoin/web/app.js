@@ -87,7 +87,7 @@ function renderBlocks() {
     title.textContent = p.title;
     const sub = document.createElement('p');
     sub.className = 'card-sub';
-    sub.textContent = `${b.hash.slice(0, 16)}…  ·  links in at ${p.intro.carrier} Hz, out at ${p.outro.carrier} Hz`;
+    sub.textContent = `${b.hash.slice(0, 16)}…  ·  links in at ${p.intro.carrier} Hz, out at ${p.outro.carrier} Hz${b.tone ? `  ·  minted under ${b.tone} Hz` : ''}`;
     meta.append(title, sub);
     const sg = document.createElement('canvas');
     sg.className = 'sigil';
@@ -270,7 +270,7 @@ setInterval(async () => {
     return showReward();
   }
   try {
-    const r = await api('/api/listen/beat', { session: state.session, block: state.plan?.hash || '' });
+    const r = await api('/api/listen/beat', { session: state.session, block: state.plan?.hash || '', tone: S.SOLFEGGIO[state.tone] });
     state.listened = r.listened;
   } catch (e) {
     state.session = null;

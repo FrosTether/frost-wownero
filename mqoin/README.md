@@ -25,7 +25,15 @@ The sound never holds the key in the clear. It holds the key locked with 25 rand
 
 ## ML-DSA-87 on the chain
 
-Payouts to ML-DSA-87 addresses work on FrostQore today, because a payment goes to a 32-byte lock. Spending from them needs FrostQore to accept suite 0x0104 (ML-DSA-87) in transactions; today its consensus accepts only ML-DSA-65 (0x0101). That node change is still to do.
+FrostQore (branch `frosthum/verifier-reward`) now uses ML-DSA-87 (suite 0x0104) for spending and for qoin.me names, so FrostHum wallets can receive, spend and own a name. ML-DSA-65 is only read when importing old keys. A "Register name" button in the app is still to do.
+
+## Solfeggio on every mint
+
+Each wallet is made under a solfeggio its owner picks. On the test chain every share and every block winner records that tone, fixed by the mining work, and the gateway passes a share only when its tone matches the one the app reported. QoinWeaver asks for the tone, and `frostweaver SERVER:47110 YOUR_ADDRESS --share 852` names it.
+
+## Private links (fOTR v2)
+
+The first listen node also opens `fotr://SERVER:47120#FINGERPRINT`, a post-quantum (ML-KEM-1024 + X25519), forward-secret, deniable channel. frostweaver, icelynx and verifiers take that address anywhere they take HOST:PORT. See FrostQore's docs/FOTR.md.
 
 ## The first listen node
 
@@ -40,7 +48,7 @@ It prints the app address and the miner address for QoinWeaver.
 A verifier node earns from each block's 20% by rebuilding the previous block's sine and proving it with RandomX work, from any machine with FrostQore built:
 
 ```sh
-while true; do frostweaver SERVER:47110 YOUR_ADDRESS --verify; sleep 20; done
+while true; do frostweaver fotr://SERVER:47120#FINGERPRINT YOUR_ADDRESS --verify; sleep 20; done
 ```
 
 ## Putting it up

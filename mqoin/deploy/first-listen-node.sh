@@ -14,12 +14,13 @@
 # Afterwards:
 #   app and API  http://SERVER:8314       (put HTTPS in front for passkeys and Drive)
 #   miners       SERVER:47110             (QoinWeaver: NODE HOST:PORT)
+#   fOTR v2      fotr://SERVER:47120#FP   (post-quantum, forward-secret: frostweaver, icelynx, verifiers)
 # The node's own RPC stays on 127.0.0.1. Test coins have no value.
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)          # the mqoin folder of this checkout
 SRC=/opt/src
-NODE_PORT=35540 GATE_PORT=47110 WEB_PORT=8314
+NODE_PORT=35540 GATE_PORT=47110 FOTR_PORT=47120 WEB_PORT=8314
 
 echo "== packages"
 apt-get update -qq
@@ -33,8 +34,8 @@ mkdir -p "$SRC"
 echo "== FrostQore"
 FQ_BRANCH=${FQ_BRANCH:-frosthum/verifier-reward}   # verifier rewards; merge into main to drop this
 if [[ -d $SRC/frost-qore/.git ]]; then git -C "$SRC/frost-qore" fetch -q origin "$FQ_BRANCH" && git -C "$SRC/frost-qore" checkout -q -B "$FQ_BRANCH" FETCH_HEAD; else git clone -q -b "$FQ_BRANCH" https://github.com/FrosTether/frost-qore "$SRC/frost-qore"; fi
-(cd "$SRC/frost-qore" && cargo build -q --release --locked -p qoin-node -p icelynx -p frostweaver)
-install -m 755 "$SRC/frost-qore/target/release/"{qoin-node,icelynx,frostweaver} /usr/local/bin/
+(cd "$SRC/frost-qore" && cargo build -q --release --locked -p qoin-node -p icelynx -p frostweaver -p fotrgate)
+install -m 755 "$SRC/frost-qore/target/release/"{qoin-node,icelynx,frostweaver,fotrgate} /usr/local/bin/
 
 echo "== FrostHum app"
 rm -rf /opt/frosthum.new && mkdir -p /opt/frosthum.new
@@ -76,18 +77,37 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 EOF
+cat > /etc/systemd/system/frosthum-fotr.service <<EOF
+[Unit]
+Description=FrostHum fOTR v2 front for the listen gateway (ML-KEM-1024 + X25519, fresh keys per connection)
+After=frosthum-listen.service
+[Service]
+DynamicUser=yes
+StateDirectory=frosthum-fotr
+ExecStart=/usr/local/bin/fotrgate /var/lib/frosthum-fotr/identity 0.0.0.0:$FOTR_PORT $GATE_PORT
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
 systemctl daemon-reload
 systemctl disable --now frosthum-sealer 2>/dev/null || true
 rm -f /etc/systemd/system/frosthum-sealer.service
 systemctl daemon-reload
-systemctl enable --now frosthum-node frosthum-listen
+systemctl enable --now frosthum-node frosthum-listen frosthum-fotr
 
 echo "== check"
 for _ in $(seq 1 30); do icelynx $NODE_PORT >/dev/null 2>&1 && break; sleep 1; done
 icelynx $NODE_PORT || { journalctl -u frosthum-node -n 20 --no-pager; exit 1; }
-command -v ufw >/dev/null && ufw status | grep -q active && ufw allow $WEB_PORT/tcp >/dev/null && ufw allow $GATE_PORT/tcp >/dev/null
+command -v ufw >/dev/null && ufw status | grep -q active && ufw allow $WEB_PORT/tcp >/dev/null && ufw allow $GATE_PORT/tcp >/dev/null && ufw allow $FOTR_PORT/tcp >/dev/null
 IP=$(curl -fsS -4 --max-time 5 https://api.ipify.org || hostname -I | cut -d' ' -f1)
 echo
 echo "FrostHum is up on test coins."
 echo "  App:    http://$IP:$WEB_PORT"
 echo "  Miners: $IP:$GATE_PORT   (in QoinWeaver, NODE HOST:PORT)"
+sleep 2
+FP=$(journalctl -u frosthum-fotr -n 20 --no-pager | grep -o '#[0-9a-f]\{32\}' | tail -1)
+echo "  fOTR:   fotr://$IP:$FOTR_PORT$FP   (frostweaver, icelynx and verifiers: post-quantum and forward-secret)"

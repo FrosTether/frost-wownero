@@ -61,8 +61,12 @@ sessions = {}       # id -> {address, ip, started, last, listened}
 payouts = queue.Queue()
 
 
-def run(*args, stdin=None, timeout=900):
-    p = subprocess.run([str(a) for a in args], input=stdin, capture_output=True, timeout=timeout)
+SOLFEGGIO = (174, 285, 396, 417, 528, 639, 741, 852, 963)
+OWN_TONE = os.environ.get('MQOIN_TONE', '741')   # the operator wallet's solfeggio, for its own rounds
+
+def run(*args, stdin=None, timeout=900, tone=None):
+    env = dict(os.environ, QOIN_TONE=str(tone or OWN_TONE))
+    p = subprocess.run([str(a) for a in args], input=stdin, capture_output=True, timeout=timeout, env=env)
     if p.returncode:
         raise RuntimeError(p.stderr.decode(errors='replace').strip() or 'command failed')
     return p.stdout.decode().strip()
@@ -83,8 +87,9 @@ def node_blocks(n):
     for h in range(max(0, count - n), count):
         line = run('icelynx', NODE, h, timeout=30).splitlines()[0]
         block = re.search(r'\bblock=([0-9a-f]{64})', line)
+        tone = re.search(r'\bsealed_by=[0-9a-f]{64} tone=(\d+)Hz', line)
         if block:
-            out.append({'height': h, 'hash': block.group(1)})
+            out.append({'height': h, 'hash': block.group(1), 'tone': int(tone.group(1)) if tone else None})
     return out
 
 def blocks(n):
@@ -180,7 +185,8 @@ PART = re.compile(r'Part (A|B) \w+ (\d+)s / 150s \| wave=([0-9a-f]{64}) solved=(
 def mine_round(address):
     try:
         with node_job:
-            p = subprocess.Popen(['frostweaver', NODE, address, '1'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            p = subprocess.Popen(['frostweaver', NODE, address, '1'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 env=dict(os.environ, QOIN_TONE=OWN_TONE))
             for line in p.stdout:
                 m = PART.search(line)
                 with lock:
@@ -222,6 +228,7 @@ LISTEN_FRESH = 30            # a listener counts as listening for 30 s after a h
 SHARES_PER_BLOCK = 4         # per address and parent, so no one fills the 32-share set alone
 GATE_READS = {'status', 'share-job', 'verify-job', 'get', 'tape', 'balance', 'coins', 'reveal', 'resolve', 'handle'}
 listening = {}               # address -> time of the last heartbeat while playing
+listen_tone = {}             # address -> solfeggio (Hz) its wallet was made under, from the app
 gate_counts = {}             # (address, parent) -> shares passed
 
 def qdev_read(sock):
@@ -255,15 +262,17 @@ def gate(cmd, now=None):
         return 'ERR empty command'
     if args[0] in GATE_READS:
         return node_rpc(cmd)
-    if args[0] == 'share' and len(args) == 4:
+    if args[0] == 'share' and len(args) == 5:
         parent, owner = args[1].lower(), args[2].lower()
-        if not (HEX64.match(parent) and HEX64.match(owner) and args[3].isdigit()):
+        if not (HEX64.match(parent) and HEX64.match(owner) and args[3].isdigit() and args[4].isdigit()):
             return 'ERR malformed share'
         with lock:
             heard = listening.get(owner, 0)
             key = (owner, parent)
             if now - heard > LISTEN_FRESH:
                 return 'ERR not listening: open FrostHum and play music with this payout address'
+            if listen_tone.get(owner) != int(args[4]):
+                return 'ERR the share must name the solfeggio this wallet was made under'
             if gate_counts.get(key, 0) >= SHARES_PER_BLOCK:
                 return 'ERR share limit for this block reached; wait for the next block'
             gate_counts[key] = gate_counts.get(key, 0) + 1
@@ -293,9 +302,9 @@ def pick_sealer_payee():
         parent = None
     now = time.time()
     with lock:
-        weights = [(o, n) for (o, p), n in gate_counts.items() if p == parent and n > 0]
+        weights = [(o, n) for (o, p), n in gate_counts.items() if p == parent and n > 0 and o in listen_tone]
         if not weights:
-            weights = [(o, 1) for o, t in listening.items() if now - t <= LISTEN_FRESH]
+            weights = [(o, 1) for o, t in listening.items() if now - t <= LISTEN_FRESH and o in listen_tone]
     if not weights:
         return None
     total = sum(n for _, n in weights)
@@ -315,7 +324,7 @@ def sealer_loop():
             continue
         try:
             with node_job:
-                run('frostweaver', NODE, payee, 1, timeout=1200)
+                run('frostweaver', NODE, payee, 1, timeout=1200, tone=listen_tone[payee])
             with lock:
                 sealer.update(rounds=sealer['rounds'] + 1, last_to=payee, error=None)
                 _cache['at'] = 0
@@ -438,6 +447,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 s['listened'] = min(LISTEN_SECONDS, s['listened'] + min(gap, BEAT_MAX_GAP))
                 s['last'] = now
                 listening[s['address']] = now
+                if int(body.get('tone') or 0) in SOLFEGGIO:
+                    listen_tone[s['address']] = int(body['tone'])
             return self.send(200, {'listened': int(s['listened'])})
         if path == '/api/listen/claim':
             if s['listened'] < LISTEN_SECONDS or now - s['started'] < LISTEN_SECONDS:
